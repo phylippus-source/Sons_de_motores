@@ -1,0 +1,8 @@
+# Repositório de referência (somente leitura local — Clean-Room)
+referencia/
+
+# Sistema / Editor / Logs
+.DS_Store
+Thumbs.db
+.vscode/
+*.log
