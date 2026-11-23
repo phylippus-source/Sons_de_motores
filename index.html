@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bancada Clean-Room — Simulador de Som Diesel (PC → ESP32)</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge">FASE 1 · MVP</span>
+        <div>
+          <h1>Simulador Clean-Room de Som Diesel</h1>
+          <p class="subtitle">Bancada PC (AudioWorklet DDS) → Porte 1:1 para ESP32</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="status-pill" id="dsp-status-pill">Áudio desligado | Bloco 128</div>
+        <button type="button" id="btn-toggle-engine" class="btn btn-engine is-on">
+          Motor: LIGADO <kbd>E</kbd>
+        </button>
+        <button type="button" id="btn-toggle-audio" class="btn btn-primary">
+          Ligar Áudio
+        </button>
+      </div>
+    </header>
+
+    <div id="file-protocol-warning" class="alert-banner hidden" role="alert">
+      <strong>Atenção:</strong> você abriu via <code>file://</code>. Navegadores bloqueiam
+      <code>AudioWorklet</code> e <code>fetch</code> fora de HTTP. Rode
+      <code>python -m http.server 8000</code> na pasta do projeto e acesse
+      <code>http://localhost:8000</code>.
+    </div>
+
+    <main class="dashboard-grid">
+      <!-- Bloco 1: Carregador de Headers .h -->
+      <section class="panel" aria-labelledby="title-headers">
+        <div class="panel-header">
+          <h2 id="title-headers">1. Buffers de Áudio (<code>.h</code> Parser)</h2>
+          <span class="chip">signed char[] · 8-bit PCM</span>
+        </div>
+
+        <div class="preset-bar" role="group" aria-label="Presets de referência">
+          <button type="button" class="btn btn-preset is-active" data-preset="synthetic">
+            Fallback Sintético
+          </button>
+          <button type="button" class="btn btn-preset" data-preset="scania-v8">
+            Scania V8 (1000 HP)
+          </button>
+          <button type="button" class="btn btn-preset" data-preset="cat-3408">
+            CAT 3408 V8
+          </button>
+          <button type="button" class="btn btn-preset" data-preset="detroit-8v71">
+            Detroit 8V71 (Kenworth)
+          </button>
+        </div>
+        <p id="preset-feedback" class="feedback-line" aria-live="polite"></p>
+
+        <div class="dropzone-grid">
+          <div class="dropzone" id="dropzone-idle" tabindex="0">
+            <div class="dropzone-top">
+              <strong>Canal IDLE (Marcha Lenta)</strong>
+              <label class="btn btn-small" for="file-idle">Selecionar .h</label>
+              <input id="file-idle" type="file" accept=".h,.hpp" class="sr-only" />
+            </div>
+            <p class="drop-hint">Arraste um arquivo <code>*idle.h</code> aqui</p>
+            <dl class="meta-grid" id="meta-idle">
+              <div><dt>Arquivo</dt><dd id="idle-name">—</dd></div>
+              <div><dt>Taxa</dt><dd id="idle-rate">—</dd></div>
+              <div><dt>Amostras</dt><dd id="idle-count">—</dd></div>
+              <div><dt>Duração</dt><dd id="idle-duration">—</dd></div>
+            </dl>
+            <p id="idle-status" class="channel-status"></p>
+          </div>
+
+          <div class="dropzone" id="dropzone-rev" tabindex="0">
+            <div class="dropzone-top">
+              <strong>Canal REV (Aceleração / Carga)</strong>
+              <label class="btn btn-small" for="file-rev">Selecionar .h</label>
+              <input id="file-rev" type="file" accept=".h,.hpp" class="sr-only" />
+            </div>
+            <p class="drop-hint">Arraste um arquivo <code>*rev.h</code> aqui</p>
+            <dl class="meta-grid" id="meta-rev">
+              <div><dt>Arquivo</dt><dd id="rev-name">—</dd></div>
+              <div><dt>Taxa</dt><dd id="rev-rate">—</dd></div>
+              <div><dt>Amostras</dt><dd id="rev-count">—</dd></div>
+              <div><dt>Duração</dt><dd id="rev-duration">—</dd></div>
+            </dl>
+            <p id="rev-status" class="channel-status"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Bloco 2: Acelerador e Parâmetros da Física -->
+      <section class="panel" aria-labelledby="title-physics">
+        <div class="panel-header">
+          <h2 id="title-physics">2. Acelerador &amp; Física do Motor</h2>
+          <span class="chip">reMap · Inércia 2ms</span>
+        </div>
+
+        <div class="throttle-card">
+          <div class="throttle-label-row">
+            <label for="slider-throttle">Acelerador</label>
+            <span id="val-throttle" class="mono-value highlight-lime">0%</span>
+          </div>
+          <input
+            id="slider-throttle"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            value="0"
+            class="throttle-slider"
+          />
+          <div class="shortcut-row">
+            <span><kbd>W</kbd> / <kbd>↑</kbd> Acelerar</span>
+            <span><kbd>S</kbd> / <kbd>↓</kbd> Reduzir</span>
+            <span><kbd>0</kbd> Marcha Lenta</span>
+            <span><kbd>E</kbd> Motor ON/OFF</span>
+          </div>
+        </div>
+
+        <div class="sliders-grid">
+          <div class="control-row">
+            <div class="control-head">
+              <label for="slider-max-rpm">MAX_RPM_PERCENTAGE</label>
+              <span id="val-max-rpm" class="mono-value">290%</span>
+            </div>
+            <input id="slider-max-rpm" type="range" min="150" max="400" step="5" value="290" />
+          </div>
+
+          <div class="control-row">
+            <div class="control-head">
+              <label for="slider-acc">Inércia Subida (acc)</label>
+              <span id="val-acc" class="mono-value">2</span>
+            </div>
+            <input id="slider-acc" type="range" min="1" max="10" step="1" value="2" />
+          </div>
+
+          <div class="control-row">
+            <div class="control-head">
+              <label for="slider-dec">Inércia Descida (dec)</label>
+              <span id="val-dec" class="mono-value">1</span>
+            </div>
+            <input id="slider-dec" type="range" min="1" max="10" step="1" value="1" />
+          </div>
+
+          <div class="control-row">
+            <div class="control-head">
+              <label for="slider-rev-switch">revSwitchPoint</label>
+              <span id="val-rev-switch" class="mono-value">50</span>
+            </div>
+            <input id="slider-rev-switch" type="range" min="0" max="450" step="5" value="50" />
+          </div>
+
+          <div class="control-row">
+            <div class="control-head">
+              <label for="slider-idle-end">idleEndPoint</label>
+              <span id="val-idle-end" class="mono-value">500</span>
+            </div>
+            <input id="slider-idle-end" type="range" min="50" max="500" step="5" value="500" />
+          </div>
+
+          <div class="control-row">
+            <div class="control-head">
+              <label for="slider-idle-vol">Idle Vol %</label>
+              <span id="val-idle-vol" class="mono-value">80%</span>
+            </div>
+            <input id="slider-idle-vol" type="range" min="0" max="200" step="5" value="80" />
+          </div>
+
+          <div class="control-row">
+            <div class="control-head">
+              <label for="slider-rev-vol">Rev Vol %</label>
+              <span id="val-rev-vol" class="mono-value">80%</span>
+            </div>
+            <input id="slider-rev-vol" type="range" min="0" max="200" step="5" value="80" />
+          </div>
+
+          <div class="control-row">
+            <div class="control-head">
+              <label for="slider-master-vol">Master Vol %</label>
+              <span id="val-master-vol" class="mono-value">80%</span>
+            </div>
+            <input id="slider-master-vol" type="range" min="0" max="150" step="5" value="80" />
+          </div>
+        </div>
+      </section>
+
+      <!-- Bloco 3: Telemetria + Osciloscópio -->
+      <section class="panel panel-wide" aria-labelledby="title-scope">
+        <div class="panel-header">
+          <h2 id="title-scope">3. Telemetria &amp; Osciloscópio em Tempo Real</h2>
+          <div class="scope-controls">
+            <div class="clip-led" id="clip-indicator">
+              <span class="led-dot" aria-hidden="true"></span>
+              <span>CLIPPING</span>
+            </div>
+            <button type="button" id="btn-scope-hold" class="btn btn-small">
+              Congelar (Hold)
+            </button>
+          </div>
+        </div>
+
+        <div class="telemetry-strip">
+          <div class="metric-card">
+            <span class="metric-label">RPM Interno (0–500)</span>
+            <strong id="tel-current-rpm" class="metric-value">0</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">Target RPM (reMap)</span>
+            <strong id="tel-target-rpm" class="metric-value">0</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">Pitch DDS</span>
+            <strong id="tel-pitch" class="metric-value">1.00×</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">RPM Eq.</span>
+            <strong id="tel-display-rpm" class="metric-value">600</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">Carga</span>
+            <strong id="tel-load" class="metric-value">0</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">Pico de Saída</span>
+            <strong id="tel-peak" class="metric-value">0%</strong>
+          </div>
+        </div>
+
+        <div class="crossfade-box">
+          <div class="crossfade-head">
+            <span>Crossfade Idle ↔ Rev</span>
+            <span id="tel-crossfade-text" class="mono-value">Idle 100% | Rev 0%</span>
+          </div>
+          <div class="crossfade-track" aria-hidden="true">
+            <div id="crossfade-idle-bar" class="crossfade-idle" style="width: 100%"></div>
+            <div id="crossfade-rev-bar" class="crossfade-rev" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <div class="scope-frame">
+          <canvas id="oscilloscope-canvas" aria-label="Osciloscópio em tempo real"></canvas>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="./src/ui.js"></script>
+</body>
+</html>

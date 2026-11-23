@@ -1,0 +1,11 @@
+{
+  "name": "simulador-som-diesel-clean-room",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Bancada Clean-Room de simulacao de som diesel no navegador para porte 1:1 no ESP32",
+  "scripts": {
+    "test": "node --test",
+    "serve": "python -m http.server 8000"
+  }
+}
