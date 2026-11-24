@@ -130,6 +130,9 @@ class MockHtmlBaseElement {
         arc() {},
         fill() {},
         fillText() {},
+        measureText(text) {
+          return { width: String(text || '').length * 6 };
+        },
         setLineDash() {}
       };
     }
@@ -366,6 +369,7 @@ test('E2E Browser Harness: todos os botões, atalhos, presets, sliders e fluxo P
     let risingCrossings = 0;
     let prevSample = 0;
     let stereoMatches = true;
+    let quantized8GridOk = true;
     const chL = new Float32Array(128);
     const chR = new Float32Array(128);
 
@@ -385,6 +389,9 @@ test('E2E Browser Harness: todos os botões, atalhos, presets, sliders e fluxo P
           const sL = chL[i];
           const sR = chR[i];
           if (sL !== sR) stereoMatches = false;
+          if (Math.abs(sL * 128 - Math.round(sL * 128)) > 1e-5) {
+            quantized8GridOk = false;
+          }
           const aL = Math.abs(sL);
           const aR = Math.abs(sR);
           if (aL > maxAbsL) maxAbsL = aL;
@@ -416,6 +423,7 @@ test('E2E Browser Harness: todos os botões, atalhos, presets, sliders e fluxo P
       rms: totalSamples > 0 ? Math.sqrt(sumSq / totalSamples) : 0,
       risingCrossings,
       stereoMatches,
+      quantized8GridOk,
       lastSampleL: prevSample
     };
   }
@@ -424,14 +432,21 @@ test('E2E Browser Harness: todos os botões, atalhos, presets, sliders e fluxo P
     await new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  // 1. Boot real do src/ui.js?v=2.2
-  await import(`../src/ui.js?v=2.2&e2e=${Date.now()}`);
+  // 1. Boot real do src/ui.js?v=3.0 (Fase 3: AUTO 6M, Jake Auto ON, LPF ON, 16-bit I2S)
+  await import(`../src/ui.js?v=3.0&e2e=${Date.now()}`);
   pumpSystem(0.05);
 
   assert.equal(byId.get('idle-name').textContent, 'synthetic_idle (fallback)');
   assert.equal(byId.get('horn-meta').textContent, 'synthetic_horn (fallback)');
+  assert.equal(byId.get('shifting-meta').textContent, 'synthetic_shifting (fallback)');
+  assert.equal(byId.get('jakeBrake-meta').textContent, 'synthetic_jake_brake (fallback)');
   assert.equal(byId.get('horn-loop-badge').classList.contains('hidden'), false);
   assert.equal(byId.get('engine-state-pill').textContent, 'Estado: OFF');
+  assert.equal(byId.get('gear-display').textContent, '1ª');
+  assert.equal(byId.get('btn-gear-auto').classList.contains('is-active'), true);
+  assert.equal(byId.get('btn-jake-auto').classList.contains('is-active'), true);
+  assert.equal(byId.get('btn-lpf-toggle').classList.contains('is-active'), true);
+  assert.equal(byId.get('btn-bits-16').classList.contains('is-active'), true);
 
   // 2. Botão Ligar / Desligar Áudio
   byId.get('btn-toggle-audio').click();
@@ -443,7 +458,7 @@ test('E2E Browser Harness: todos os botões, atalhos, presets, sliders e fluxo P
     false,
     byId.get('preset-feedback').textContent
   );
-  assert.equal(workletModulesLoaded[0], './src/dsp_processor.js?v=2.2');
+  assert.equal(workletModulesLoaded[0], './src/dsp_processor.js?v=3.0');
   assert.equal(connectedDestinationValid, true);
   assert.equal(createdForbiddenNodes.length, 0);
   assert.equal(byId.get('btn-toggle-audio').textContent, 'Desligar Áudio');
@@ -458,7 +473,7 @@ test('E2E Browser Harness: todos os botões, atalhos, presets, sliders e fluxo P
   await flushAsync();
   assert.equal(byId.get('btn-toggle-audio').textContent, 'Desligar Áudio');
 
-  // 3. Testar todos os presets reais (.h) via clique nos botões
+  // 3. Testar todos os presets reais (.h) de 10 canais via clique nos botões
   const presetBtns = mockDocument.querySelectorAll('[data-preset]');
   const presetById = new Map(presetBtns.map((b) => [b.dataset.preset, b]));
 
@@ -469,6 +484,8 @@ test('E2E Browser Harness: todos os botões, atalhos, presets, sliders e fluxo P
     assert.equal(byId.get('preset-feedback').classList.contains('is-error'), false);
   }
   assert.equal(byId.get('idle-name').textContent, 'ScaniaV8idle.h');
+  assert.equal(byId.get('shifting-meta').textContent, 'ClunkingGearShifting.h');
+  assert.equal(byId.get('jakeBrake-meta').textContent, 'ScaniaV8jakebrake.h');
   assert.equal(byId.get('horn-meta').textContent, 'ScaniaV8trainHorn.h');
   assert.equal(byId.get('horn-loop-badge').classList.contains('hidden'), false);
   assert.equal(byId.get('val-max-rpm').textContent, '290%');
@@ -486,14 +503,17 @@ test('E2E Browser Harness: todos os botões, atalhos, presets, sliders e fluxo P
   assert.equal(byId.get('engine-state-pill').textContent, 'Estado: RODANDO');
   assert.ok(transitionAudio.maxAbsL > 0.1);
 
-  // Deixa airBrake inicial terminar e mede saída em marcha lenta (0%)
+  // Entra em Neutro (N) para testar resposta direta Idle/Rev e eventos isolados
+  byId.get('btn-gear-neutral').click();
+  await flushAsync();
+  assert.equal(byId.get('gear-display').textContent, 'N');
   pumpSystem(0.6);
   const idleAudio = pumpSystem(0.5);
   assert.ok(idleAudio.rms > 0.01, `Idle mudo: ${idleAudio.rms}`);
   assert.equal(byId.get('tel-current-rpm').textContent, '0');
   assert.equal(byId.get('tel-pitch').textContent, '1.00×');
 
-  // 5. Aceleração pelo slider + tecla W -> som realmente varia em frequência (pitch) e energia
+  // 5. Aceleração pelo slider + tecla W em Neutro -> som realmente varia em frequência e energia
   const sliderThrottle = byId.get('slider-throttle');
   sliderThrottle.value = '100';
   sliderThrottle.dispatchEvent({ type: 'input' });
@@ -593,12 +613,87 @@ test('E2E Browser Harness: todos os botões, atalhos, presets, sliders e fluxo P
   mockWindow.dispatchEvent({ type: 'keyup', key: ' ', code: 'Space' });
   pumpSystem(0.7);
 
-  // Restaura Idle Vol e acelera antes de testar desligamento suave + clipping
+  // Restaura Idle Vol e testa Fase 3 completa (6 Marchas OD, Redução 6ª->3ª, Relações, Jake, LPF e 8/16-bit)
   byId.get('slider-idle-vol').value = '80';
   byId.get('slider-idle-vol').dispatchEvent({ type: 'input' });
+
+  // 7A. Câmbio Automático 6 Marchas (1ª -> 6ª Overdrive) com saída PCM
+  byId.get('btn-gear-auto').click();
+  await flushAsync();
+  assert.equal(byId.get('btn-gear-auto').classList.contains('is-active'), true);
+  assert.equal(byId.get('gear-display').textContent, '1ª');
+
   sliderThrottle.value = '100';
   sliderThrottle.dispatchEvent({ type: 'input' });
-  pumpSystem(0.6);
+  for (let i = 0; i < 22; i++) {
+    pumpSystem(0.5);
+  }
+  assert.equal(byId.get('gear-display').textContent, '6ª OD');
+  const cruiseSpeedKmh = parseInt(byId.get('val-speed-kmh').textContent, 10);
+  assert.ok(cruiseSpeedKmh > 90, `Velocidade em 6ª OD baixa: ${cruiseSpeedKmh} km/h`);
+
+  // 7B. Redução múltipla direta (6ª OD -> 3ª via tecla '3') com acelerador zerado: giro + pitch gritam
+  sliderThrottle.value = '0';
+  sliderThrottle.dispatchEvent({ type: 'input' });
+  mockWindow.dispatchEvent({ type: 'keydown', key: '3', code: 'Digit3', repeat: false });
+  await flushAsync();
+  const screamAudio = pumpSystem(0.35);
+  assert.equal(byId.get('btn-gear-manual').classList.contains('is-active'), true);
+  assert.equal(byId.get('gear-display').textContent, '3ª');
+  assert.ok(Number(byId.get('tel-current-rpm').textContent) > 450, 'Giro não subiu forte na redução 6->3');
+  assert.ok(parseFloat(byId.get('tel-pitch').textContent) > 2.5, 'Pitch não disparou na redução 6->3');
+  assert.ok(screamAudio.rms > 0.04, `Grito na redução mudo: ${screamAudio.rms}`);
+
+  // Botões +/- e atalho A + sliders de relação de marcha
+  byId.get('btn-gear-up').click();
+  assert.equal(byId.get('gear-display').textContent, '4ª');
+  mockWindow.dispatchEvent({ type: 'keydown', key: 'a', code: 'KeyA', repeat: false });
+  assert.equal(byId.get('gear-display').textContent, '3ª');
+
+  byId.get('ratio-gear-6').value = '0.68';
+  byId.get('ratio-gear-6').dispatchEvent({ type: 'input' });
+  assert.equal(byId.get('val-ratio-6').textContent, '0.68×');
+  byId.get('btn-reset-ratios').click();
+  assert.equal(byId.get('val-ratio-6').textContent, '0.78×');
+
+  // 7C. Jake Brake manual (tecla J) + toggle Jake Auto
+  mockWindow.dispatchEvent({ type: 'keydown', key: 'j', code: 'KeyJ', repeat: false });
+  await flushAsync();
+  assert.equal(byId.get('btn-jake-brake').classList.contains('is-active'), true);
+  const jakeAudio = pumpSystem(0.25);
+  assert.ok(jakeAudio.maxAbsL > 0.15, `Jake Brake mudo: ${jakeAudio.maxAbsL}`);
+  mockWindow.dispatchEvent({ type: 'keyup', key: 'j', code: 'KeyJ' });
+  assert.equal(byId.get('btn-jake-brake').classList.contains('is-active'), false);
+
+  byId.get('btn-jake-auto').click();
+  assert.equal(byId.get('btn-jake-auto').textContent, 'Jake Auto: OFF');
+  byId.get('btn-jake-auto').click();
+  assert.equal(byId.get('btn-jake-auto').textContent, 'Jake Auto: ON');
+
+  // 7D. LPF Dinâmico ON/BYPASS + quantização 8-bit DAC vs 16-bit I2S
+  byId.get('btn-lpf-toggle').click();
+  pumpSystem(0.05);
+  assert.equal(byId.get('btn-lpf-toggle').textContent, 'LPF Dinâmico: BYPASS');
+  assert.equal(byId.get('tel-lpf-cutoff').textContent, 'BYPASS');
+  byId.get('btn-lpf-toggle').click();
+  pumpSystem(0.05);
+  assert.equal(byId.get('btn-lpf-toggle').textContent, 'LPF Dinâmico: ON');
+
+  byId.get('btn-gear-neutral').click();
+  sliderThrottle.value = '100';
+  sliderThrottle.dispatchEvent({ type: 'input' });
+  pumpSystem(0.5);
+
+  byId.get('btn-bits-8').click();
+  await flushAsync();
+  const eightBitAudio = pumpSystem(0.25);
+  assert.equal(byId.get('btn-bits-8').classList.contains('is-active'), true);
+  assert.equal(byId.get('tel-bit-depth').textContent, '8-bit DAC');
+  assert.equal(eightBitAudio.quantized8GridOk, true, 'Saída 8-bit não respeitou passos de 1/128');
+
+  byId.get('btn-bits-16').click();
+  pumpSystem(0.1);
+  assert.equal(byId.get('tel-bit-depth').textContent, '16-bit I2S');
 
   // 7. Proteção de Pico (HARD vs SOFT) + Drive + Hold
   const driveSlider = byId.get('slider-clip-drive');
@@ -671,7 +766,16 @@ test('E2E Browser Harness: todos os botões, atalhos, presets, sliders e fluxo P
     ['slider-knock-interval', '6', 'val-knock-interval', '6'],
     ['slider-knock-adaptive', '40', 'val-knock-adaptive', '40%'],
     ['slider-knock-start', '80', 'val-knock-start', '80'],
-    ['slider-clip-drive', '1.75', 'val-clip-drive', '1.75×']
+    ['slider-jake-vol', '180', 'val-jake-vol', '180%'],
+    ['slider-shifting-vol', '190', 'val-shifting-vol', '190%'],
+    ['slider-lpf-min', '700', 'val-lpf-min', '700 Hz'],
+    ['slider-lpf-max', '6200', 'val-lpf-max', '6200 Hz'],
+    ['slider-clip-drive', '1.75', 'val-clip-drive', '1.75×'],
+    ['ratio-gear-1', '4.10', 'val-ratio-1', '4.10×'],
+    ['ratio-gear-2', '2.85', 'val-ratio-2', '2.85×'],
+    ['ratio-gear-3', '2.05', 'val-ratio-3', '2.05×'],
+    ['ratio-gear-4', '1.45', 'val-ratio-4', '1.45×'],
+    ['ratio-gear-5', '1.05', 'val-ratio-5', '1.05×']
   ];
   for (const [sliderId, newVal, outId, expectedText] of sliderChecks) {
     const sl = byId.get(sliderId);

@@ -5,6 +5,9 @@
 
 export const MIN_RPM_UNITS = 0;
 export const MAX_RPM_UNITS = 500;
+export const OVER_REV_MAX_RPM = 580;
+export const MAX_GEAR = 6;
+export const VIRTUAL_SPEED_TO_KMH = 0.18;
 export const REFERENCE_TICK_SECONDS = 0.002;
 export const THROTTLE_FADER_TICK_SECONDS = 0.0005;
 
@@ -16,6 +19,14 @@ export const ENGINE_STATE = Object.freeze({
   PARKING_BRAKE: 'PARKING_BRAKE'
 });
 
+export const GEARBOX_MODES = Object.freeze({
+  DIRECT: 'DIRECT',
+  AUTO: 'AUTO',
+  MANUAL: 'MANUAL'
+});
+
+export const DEFAULT_GEAR_RATIOS = Object.freeze([0, 3.8, 2.7, 1.95, 1.42, 1.0, 0.78]);
+
 export const KNOCK_CYLINDER_MODES = Object.freeze([
   'V8',
   'V8_468',
@@ -26,6 +37,7 @@ export const KNOCK_CYLINDER_MODES = Object.freeze([
 ]);
 
 const VALID_ENGINE_STATES = new Set(Object.values(ENGINE_STATE));
+const VALID_GEARBOX_MODES = new Set(Object.values(GEARBOX_MODES));
 const VALID_KNOCK_MODES = new Set(KNOCK_CYLINDER_MODES);
 
 export const CURVE_LINEAR_HEAVY_TRUCK = Object.freeze([
@@ -74,7 +86,25 @@ export const DEFAULT_ENGINE_CONFIG = Object.freeze({
   parkingBrakeVolumePercentage: 150,
   hornVolumePercentage: 120,
   clipMode: 'hard',
-  clipDrive: 1.0
+  clipDrive: 1.0,
+
+  gearboxMode: GEARBOX_MODES.DIRECT,
+  gearRatios: DEFAULT_GEAR_RATIOS,
+  shiftingVolumePercentage: 150,
+  shiftDurationSeconds: 0.32,
+  shiftCooldownSeconds: 0.45,
+  autoUpshiftRpm: 465,
+  autoDownshiftRpm: 165,
+
+  jakeBrakeVolumePercentage: 130,
+  jakeBrakeIdleVolumePercentage: 0,
+  jakeBrakeMinRpm: 180,
+  jakeBrakeAuto: false,
+
+  lpfEnabled: false,
+  lpfMinCutoffHz: 900,
+  lpfMaxCutoffHz: 7500,
+  bitDepth: 16
 });
 
 export function clamp(value, min, max) {
@@ -124,15 +154,39 @@ export function reMap(points, input) {
 
 /**
  * Calcula a razão de velocidade de reprodução (pitch DDS) equivalente ao timer variável do ESP32.
- * @param {number} currentRpm - RPM interno na escala 0..500
+ * Suporta sobregiro transitório (redução múltipla de marchas) até OVER_REV_MAX_RPM (580).
+ * @param {number} currentRpm - RPM interno na escala 0..500 (até 580 em redução brusca)
  * @param {number} maxRpmPercentage - Ex.: 290 significa 2.9x na rotação máxima
  * @returns {number}
  */
 export function computePlaybackRate(currentRpm, maxRpmPercentage) {
-  const normalizedRpm = clamp(currentRpm, MIN_RPM_UNITS, MAX_RPM_UNITS) / MAX_RPM_UNITS;
-  const minPeriodRatio = 100 / clamp(maxRpmPercentage, 100, 500);
-  const periodRatio = 1 + normalizedRpm * (minPeriodRatio - 1);
-  return 1 / periodRatio;
+  const safeMaxPct = clamp(maxRpmPercentage, 100, 500);
+  if (currentRpm <= MAX_RPM_UNITS) {
+    const normalizedRpm = clamp(currentRpm, MIN_RPM_UNITS, MAX_RPM_UNITS) / MAX_RPM_UNITS;
+    const minPeriodRatio = 100 / safeMaxPct;
+    const periodRatio = 1 + normalizedRpm * (minPeriodRatio - 1);
+    return 1 / periodRatio;
+  }
+
+  const maxRate = safeMaxPct / 100;
+  const clampedOver = clamp(currentRpm, MAX_RPM_UNITS, OVER_REV_MAX_RPM);
+  const overRatio = (clampedOver - MAX_RPM_UNITS) / MAX_RPM_UNITS;
+  return maxRate * (1 + overRatio * 0.85);
+}
+
+function sanitizeGearRatios(candidate, fallback = DEFAULT_GEAR_RATIOS) {
+  const out = [...fallback];
+  out[0] = 0;
+  if (!Array.isArray(candidate)) {
+    return out;
+  }
+  for (let g = 1; g <= MAX_GEAR; g++) {
+    const val = Number(candidate[g]);
+    if (Number.isFinite(val)) {
+      out[g] = clamp(val, 0.45, 6.0);
+    }
+  }
+  return out;
 }
 
 /**
@@ -165,7 +219,10 @@ export function computeIdleRevMixWeights(
 
 export class EnginePhysics {
   constructor(config = {}, options = {}) {
-    this.config = { ...DEFAULT_ENGINE_CONFIG };
+    this.config = {
+      ...DEFAULT_ENGINE_CONFIG,
+      gearRatios: [...DEFAULT_GEAR_RATIOS]
+    };
     const initialState = options?.initialState ?? ENGINE_STATE.RUNNING;
     this.engineState = VALID_ENGINE_STATES.has(initialState)
       ? initialState
@@ -191,13 +248,27 @@ export class EnginePhysics {
     this.wastegateSeq = 0;
     this.airBrakeSeq = 0;
     this.parkingBrakeSeq = 0;
+    this.shiftingSeq = 0;
     this.hornActive = false;
 
     this.wastegateCooldownRemaining = 0;
     this.recentThrottlePeak = 0;
     this.wastegateLatchedFactor = 1.0;
 
+    this.currentGear = 0;
+    this.virtualSpeed = 0;
+    this.clutchEngaged = false;
+    this.shiftInProgress = false;
+    this.shiftDirection = 0;
+    this.shiftTimer = 0;
+    this.shiftCooldown = 0;
+    this.overRevActive = false;
+
+    this.jakeBrakeManual = false;
+    this.jakeBrakeActive = false;
+
     this.updateConfig(config);
+    this.currentGear = this.config.gearboxMode === GEARBOX_MODES.AUTO ? 1 : 0;
   }
 
   get engineRunning() {
@@ -328,7 +399,76 @@ export class EnginePhysics {
       this.config.clipDrive = clamp(partial.clipDrive, 0.5, 4.0);
     }
 
-    return { ...this.config };
+    if (typeof partial.gearboxMode === 'string' && VALID_GEARBOX_MODES.has(partial.gearboxMode)) {
+      const prevMode = this.config.gearboxMode;
+      this.config.gearboxMode = partial.gearboxMode;
+      if (partial.gearboxMode === GEARBOX_MODES.DIRECT) {
+        this.currentGear = 0;
+        this.shiftInProgress = false;
+        this.shiftDirection = 0;
+        this.shiftTimer = 0;
+        this.clutchEngaged = false;
+        this.overRevActive = false;
+      } else if (prevMode === GEARBOX_MODES.DIRECT && this.currentGear === 0) {
+        this.currentGear = 1;
+      }
+    }
+    if (Array.isArray(partial.gearRatios)) {
+      this.config.gearRatios = sanitizeGearRatios(partial.gearRatios, this.config.gearRatios);
+    }
+    if (Number.isFinite(partial.shiftingVolumePercentage)) {
+      this.config.shiftingVolumePercentage = clamp(partial.shiftingVolumePercentage, 0, 300);
+    }
+    if (Number.isFinite(partial.shiftDurationSeconds)) {
+      this.config.shiftDurationSeconds = clamp(partial.shiftDurationSeconds, 0.05, 1.5);
+    }
+    if (Number.isFinite(partial.shiftCooldownSeconds)) {
+      this.config.shiftCooldownSeconds = clamp(partial.shiftCooldownSeconds, 0.05, 2.0);
+    }
+    if (Number.isFinite(partial.autoUpshiftRpm)) {
+      this.config.autoUpshiftRpm = clamp(partial.autoUpshiftRpm, 250, 495);
+    }
+    if (Number.isFinite(partial.autoDownshiftRpm)) {
+      this.config.autoDownshiftRpm = clamp(partial.autoDownshiftRpm, 60, 320);
+    }
+
+    if (Number.isFinite(partial.jakeBrakeVolumePercentage)) {
+      this.config.jakeBrakeVolumePercentage = clamp(partial.jakeBrakeVolumePercentage, 0, 300);
+    }
+    if (Number.isFinite(partial.jakeBrakeIdleVolumePercentage)) {
+      this.config.jakeBrakeIdleVolumePercentage = clamp(
+        partial.jakeBrakeIdleVolumePercentage,
+        0,
+        100
+      );
+    }
+    if (Number.isFinite(partial.jakeBrakeMinRpm)) {
+      this.config.jakeBrakeMinRpm = clamp(partial.jakeBrakeMinRpm, 40, 400);
+    }
+    if (typeof partial.jakeBrakeAuto === 'boolean') {
+      this.config.jakeBrakeAuto = partial.jakeBrakeAuto;
+    }
+
+    if (typeof partial.lpfEnabled === 'boolean') {
+      this.config.lpfEnabled = partial.lpfEnabled;
+    }
+    if (Number.isFinite(partial.lpfMinCutoffHz)) {
+      this.config.lpfMinCutoffHz = clamp(partial.lpfMinCutoffHz, 250, 4000);
+    }
+    if (Number.isFinite(partial.lpfMaxCutoffHz)) {
+      this.config.lpfMaxCutoffHz = clamp(partial.lpfMaxCutoffHz, 1200, 16000);
+    }
+    if (this.config.lpfMaxCutoffHz < this.config.lpfMinCutoffHz + 200) {
+      this.config.lpfMaxCutoffHz = Math.min(16000, this.config.lpfMinCutoffHz + 200);
+    }
+    if (partial.bitDepth === 8 || partial.bitDepth === 16) {
+      this.config.bitDepth = partial.bitDepth;
+    }
+
+    return {
+      ...this.config,
+      gearRatios: [...this.config.gearRatios]
+    };
   }
 
   setEventDurations({ startSeconds, parkingBrakeSeconds } = {}) {
@@ -338,6 +478,113 @@ export class EnginePhysics {
     if (Number.isFinite(parkingBrakeSeconds) && parkingBrakeSeconds > 0) {
       this.parkingBrakeDurationSeconds = clamp(parkingBrakeSeconds, 0.05, 15);
     }
+  }
+
+  setGearboxMode(mode) {
+    if (!VALID_GEARBOX_MODES.has(mode)) {
+      return;
+    }
+    const prevMode = this.config.gearboxMode;
+    this.config.gearboxMode = mode;
+    if (mode === GEARBOX_MODES.DIRECT) {
+      this.currentGear = 0;
+      this.shiftInProgress = false;
+      this.shiftDirection = 0;
+      this.shiftTimer = 0;
+      this.clutchEngaged = false;
+      this.overRevActive = false;
+    } else if (prevMode === GEARBOX_MODES.DIRECT && this.currentGear === 0) {
+      this.currentGear = 1;
+    } else if (mode === GEARBOX_MODES.AUTO && this.currentGear === 0) {
+      this.currentGear = 1;
+    }
+  }
+
+  setGearRatio(gear, ratio) {
+    const idx = Math.trunc(gear);
+    if (idx < 1 || idx > MAX_GEAR || !Number.isFinite(ratio)) {
+      return;
+    }
+    const nextRatios = [...this.config.gearRatios];
+    nextRatios[idx] = clamp(ratio, 0.45, 6.0);
+    this.config.gearRatios = nextRatios;
+  }
+
+  resetGearRatios() {
+    this.config.gearRatios = [...DEFAULT_GEAR_RATIOS];
+  }
+
+  setGear(gear) {
+    const nextGear = clamp(Math.round(gear), 0, MAX_GEAR);
+    const prevGear = this.currentGear;
+    if (nextGear === prevGear) {
+      return false;
+    }
+
+    this.currentGear = nextGear;
+
+    if (nextGear === 0 || prevGear === 0) {
+      this.shiftInProgress = false;
+      this.shiftDirection = 0;
+      this.shiftTimer = 0;
+      this.clutchEngaged = false;
+      this.overRevActive = false;
+      if (this.engineState === ENGINE_STATE.RUNNING) {
+        this.shiftingSeq++;
+      }
+      return true;
+    }
+
+    if (this.engineState !== ENGINE_STATE.RUNNING) {
+      return true;
+    }
+
+    const prevRatio = this.config.gearRatios[prevGear];
+    const nextRatio = this.config.gearRatios[nextGear];
+    this.shiftingSeq++;
+    this.shiftCooldown = this.config.shiftCooldownSeconds;
+
+    if (nextRatio > prevRatio) {
+      this.shiftDirection = -1;
+      this.shiftInProgress = true;
+      this.shiftTimer = 0.12;
+      this.clutchEngaged = false;
+      this.wastegateCooldownRemaining = Math.max(this.wastegateCooldownRemaining, 0.45);
+    } else {
+      this.shiftDirection = 1;
+      this.shiftInProgress = true;
+      this.shiftTimer = this.config.shiftDurationSeconds;
+      this.clutchEngaged = false;
+      if (
+        this.currentRpm > 310 &&
+        this.throttlePercent > 60 &&
+        this.wastegateCooldownRemaining <= 0
+      ) {
+        this.wastegateLatchedFactor = 0.85;
+        this.wastegateSeq++;
+        this.wastegateCooldownRemaining = this.config.wastegateCooldownSeconds;
+      }
+    }
+    return true;
+  }
+
+  shiftUp() {
+    if (this.currentGear >= MAX_GEAR) {
+      return false;
+    }
+    const nextGear = this.currentGear === 0 ? 1 : this.currentGear + 1;
+    return this.setGear(nextGear);
+  }
+
+  shiftDown() {
+    if (this.currentGear <= 1) {
+      return false;
+    }
+    return this.setGear(this.currentGear - 1);
+  }
+
+  setJakeBrakeManual(active) {
+    this.jakeBrakeManual = Boolean(active);
   }
 
   setThrottlePercent(percent) {
@@ -352,6 +599,8 @@ export class EnginePhysics {
       this.recentThrottlePeak = this.currentThrottle;
     } else {
       this.engineState = ENGINE_STATE.OFF;
+      this.jakeBrakeActive = false;
+      this.overRevActive = false;
     }
     this.startElapsedSeconds = 0;
     this.stoppingElapsedSeconds = 0;
@@ -370,6 +619,16 @@ export class EnginePhysics {
       this.targetRpm = 0;
       this.currentThrottleFaded = 0;
       this.engineLoad = 0;
+      this.virtualSpeed = 0;
+      this.shiftInProgress = false;
+      this.shiftDirection = 0;
+      this.shiftTimer = 0;
+      this.clutchEngaged = false;
+      this.overRevActive = false;
+      this.jakeBrakeActive = false;
+      if (this.config.gearboxMode === GEARBOX_MODES.AUTO && this.currentGear === 0) {
+        this.currentGear = 1;
+      }
       this.startSeq++;
     }
   }
@@ -394,6 +653,10 @@ export class EnginePhysics {
       this.engineState = ENGINE_STATE.STOPPING;
       this.stoppingElapsedSeconds = 0;
       this.wastegateCooldownRemaining = 0;
+      this.jakeBrakeActive = false;
+      this.jakeBrakeManual = false;
+      this.overRevActive = false;
+      this.shiftInProgress = false;
     }
   }
 
@@ -433,9 +696,230 @@ export class EnginePhysics {
     this.targetRpm = 0;
     this.currentRpm = 0;
     this.engineLoad = 0;
+    this.virtualSpeed = 0;
+    this.clutchEngaged = false;
+    this.shiftInProgress = false;
+    this.shiftDirection = 0;
+    this.shiftTimer = 0;
+    this.shiftCooldown = 0;
+    this.overRevActive = false;
+    this.jakeBrakeManual = false;
+    this.jakeBrakeActive = false;
     this.recentThrottlePeak = 0;
     this.wastegateCooldownRemaining = 0;
     this.hornActive = false;
+    this.currentGear = this.config.gearboxMode === GEARBOX_MODES.AUTO ? 1 : 0;
+  }
+
+  stepRunningDirect(faderStep, tickScale) {
+    this.clutchEngaged = false;
+    this.shiftInProgress = false;
+    this.shiftDirection = 0;
+    this.overRevActive = false;
+    this.virtualSpeed = Math.max(0, this.virtualSpeed - faderStep * 0.5);
+
+    this.targetRpm = reMap(CURVE_LINEAR_HEAVY_TRUCK, this.currentThrottle);
+    this.advanceThrottleFader(faderStep);
+
+    if (this.targetRpm > this.currentRpm) {
+      this.currentRpm = Math.min(
+        this.targetRpm,
+        this.currentRpm + this.config.acc * tickScale,
+        MAX_RPM_UNITS
+      );
+    } else if (this.targetRpm < this.currentRpm) {
+      const manualJakeExtra = this.jakeBrakeManual ? this.config.dec * 1.2 * tickScale : 0;
+      this.currentRpm = Math.max(
+        this.targetRpm,
+        this.currentRpm - (this.config.dec * tickScale + manualJakeExtra),
+        MIN_RPM_UNITS
+      );
+    }
+
+    const minManualRpm = Math.min(80, this.config.jakeBrakeMinRpm);
+    this.jakeBrakeActive = this.jakeBrakeManual && this.currentRpm >= minManualRpm;
+    this.engineLoad = this.jakeBrakeActive
+      ? 0
+      : clamp(this.currentThrottle - this.currentRpm, 0, 180);
+  }
+
+  stepRunningGeared(dt, faderStep, tickScale) {
+    this.advanceThrottleFader(faderStep);
+
+    const ratio = this.config.gearRatios[this.currentGear] || 1.0;
+    const topRatio = Math.max(0.45, this.config.gearRatios[MAX_GEAR] || 0.78);
+    const gearMaxSpeed = MAX_RPM_UNITS / ratio;
+    const topVehicleSpeed = MAX_RPM_UNITS / topRatio;
+
+    if (this.shiftCooldown > 0) {
+      this.shiftCooldown = Math.max(0, this.shiftCooldown - dt);
+    }
+    if (this.shiftInProgress) {
+      this.shiftTimer -= dt;
+      if (this.shiftTimer <= 0) {
+        this.shiftTimer = 0;
+        this.shiftInProgress = false;
+      }
+    }
+
+    const minManualRpm = Math.min(80, this.config.jakeBrakeMinRpm);
+    const manualJake = this.jakeBrakeManual && this.currentRpm >= minManualRpm;
+    const autoJake =
+      this.config.jakeBrakeAuto &&
+      !this.shiftInProgress &&
+      this.throttlePercent <= 5 &&
+      this.currentRpm >= this.config.jakeBrakeMinRpm &&
+      this.virtualSpeed > 25;
+    this.jakeBrakeActive = manualJake || autoJake;
+
+    const preCoupledRpm = this.virtualSpeed * ratio;
+    const overRevExcess = Math.max(0, preCoupledRpm - MAX_RPM_UNITS);
+    const desiredSpeed =
+      this.config.gearboxMode === GEARBOX_MODES.AUTO
+        ? (this.throttlePercent / 100) * topVehicleSpeed
+        : (this.throttlePercent / 100) * gearMaxSpeed;
+
+    if (
+      !this.shiftInProgress &&
+      !this.jakeBrakeActive &&
+      this.throttlePercent > 0 &&
+      overRevExcess <= 0 &&
+      desiredSpeed > this.virtualSpeed &&
+      this.virtualSpeed < gearMaxSpeed
+    ) {
+      const accelRate = (36 + 15 * ratio) * Math.max(0.25, this.throttlePercent / 100);
+      this.virtualSpeed = Math.min(
+        gearMaxSpeed,
+        desiredSpeed,
+        this.virtualSpeed + accelRate * dt
+      );
+    } else {
+      const gearDrag = 28 + 11 * ratio;
+      const overRevBrake = overRevExcess > 0 ? 115 + overRevExcess * 0.45 : 0;
+      const jakeDrag = this.jakeBrakeActive ? 120 : 0;
+      this.virtualSpeed = Math.max(
+        0,
+        this.virtualSpeed - (gearDrag + overRevBrake + jakeDrag) * dt
+      );
+    }
+
+    const rawCoupledRpm = this.virtualSpeed * ratio;
+    const coupledRpm = clamp(rawCoupledRpm, 0, OVER_REV_MAX_RPM);
+    const launchSlip = this.currentGear === 1 && this.virtualSpeed < 28 && this.currentRpm < 240;
+    this.clutchEngaged = !this.shiftInProgress && !launchSlip;
+
+    if (this.shiftInProgress) {
+      if (this.shiftDirection > 0) {
+        this.targetRpm = clamp(rawCoupledRpm, 0, MAX_RPM_UNITS);
+        if (this.currentRpm > this.targetRpm) {
+          const dropStep = Math.max(this.config.dec * 4.5, 11) * tickScale;
+          this.currentRpm = Math.max(this.targetRpm, this.currentRpm - dropStep);
+        }
+      } else {
+        this.targetRpm = coupledRpm;
+        if (this.targetRpm > this.currentRpm) {
+          const spikeStep = Math.max(this.config.acc * 6.0, 15) * tickScale;
+          this.currentRpm = Math.min(this.targetRpm, this.currentRpm + spikeStep);
+        }
+      }
+    } else if (!this.clutchEngaged) {
+      const freeRevRpm = reMap(CURVE_LINEAR_HEAVY_TRUCK, this.currentThrottle);
+      this.targetRpm = Math.max(freeRevRpm, coupledRpm);
+      if (this.targetRpm > this.currentRpm) {
+        this.currentRpm = Math.min(
+          this.targetRpm,
+          this.currentRpm + this.config.acc * tickScale,
+          MAX_RPM_UNITS
+        );
+      } else if (this.targetRpm < this.currentRpm) {
+        this.currentRpm = Math.max(
+          this.targetRpm,
+          this.currentRpm - this.config.dec * tickScale,
+          MIN_RPM_UNITS
+        );
+      }
+    } else {
+      this.targetRpm = coupledRpm;
+      if (this.targetRpm > this.currentRpm) {
+        const fastDownshift =
+          this.shiftDirection < 0 || rawCoupledRpm > MAX_RPM_UNITS || this.throttlePercent < 25;
+        const stepUp =
+          (fastDownshift
+            ? Math.max(this.config.acc * 6.5, 16)
+            : Math.max(this.config.acc * 3.5, 8)) * tickScale;
+        this.currentRpm = Math.min(this.targetRpm, this.currentRpm + stepUp, OVER_REV_MAX_RPM);
+      } else if (this.targetRpm < this.currentRpm) {
+        const stepDown = Math.max(this.config.dec * 2.5, 3) * tickScale;
+        this.currentRpm = Math.max(this.targetRpm, this.currentRpm - stepDown, MIN_RPM_UNITS);
+      }
+    }
+
+    this.overRevActive =
+      this.currentRpm > MAX_RPM_UNITS + 5 || rawCoupledRpm > MAX_RPM_UNITS + 5;
+    if (this.currentRpm >= coupledRpm - 5 && this.throttlePercent > 25 && !this.shiftInProgress) {
+      this.shiftDirection = 0;
+    }
+
+    if ((this.shiftInProgress && this.shiftDirection > 0) || this.jakeBrakeActive) {
+      this.engineLoad = 0;
+    } else if (
+      this.overRevActive ||
+      (this.shiftDirection < 0 && this.currentRpm > coupledRpm - 15)
+    ) {
+      this.engineLoad = clamp(120 + (this.currentRpm - 250) * 0.4, 90, 180);
+    } else {
+      this.engineLoad = clamp(
+        this.currentThrottle * 0.45 + Math.max(0, this.currentThrottle - this.currentRpm) * 0.65,
+        0,
+        180
+      );
+    }
+
+    if (
+      this.config.gearboxMode === GEARBOX_MODES.AUTO &&
+      !this.shiftInProgress &&
+      this.shiftCooldown <= 0
+    ) {
+      const throttleNorm = clamp(this.throttlePercent / 100, 0, 1);
+      const effUpshift = linearMap(
+        throttleNorm,
+        0.12,
+        1.0,
+        Math.min(this.config.autoUpshiftRpm, 315),
+        this.config.autoUpshiftRpm
+      );
+      if (
+        this.currentGear < MAX_GEAR &&
+        this.throttlePercent >= 12 &&
+        this.currentRpm >= effUpshift &&
+        this.virtualSpeed > 32
+      ) {
+        this.setGear(this.currentGear + 1);
+      } else if (this.currentGear > 1) {
+        const kickdown =
+          this.throttlePercent >= 85 && this.currentRpm < 255 && this.virtualSpeed > 35;
+        const downThreshold = this.jakeBrakeActive
+          ? Math.max(this.config.autoDownshiftRpm, 235)
+          : this.config.autoDownshiftRpm;
+        if (kickdown || this.currentRpm <= downThreshold) {
+          this.setGear(this.currentGear - 1);
+        }
+      }
+    }
+  }
+
+  advanceThrottleFader(faderStep) {
+    if (this.currentThrottleFaded < this.currentThrottle) {
+      this.currentThrottleFaded = Math.min(
+        this.currentThrottle,
+        this.currentThrottleFaded + faderStep
+      );
+    } else if (this.currentThrottleFaded > this.currentThrottle) {
+      this.currentThrottleFaded = Math.max(
+        this.currentThrottle,
+        this.currentThrottleFaded - faderStep
+      );
+    }
   }
 
   step(dtSeconds) {
@@ -449,6 +933,8 @@ export class EnginePhysics {
       this.currentRpm = 0;
       this.currentThrottleFaded = 0;
       this.engineLoad = 0;
+      this.jakeBrakeActive = false;
+      this.overRevActive = false;
       if (this.startElapsedSeconds >= this.startDurationSeconds) {
         this.engineState = ENGINE_STATE.RUNNING;
         this.airBrakeSeq++;
@@ -462,6 +948,10 @@ export class EnginePhysics {
       this.currentThrottleFaded = Math.max(0, this.currentThrottleFaded - faderStep);
       this.currentRpm = Math.max(0, this.currentRpm - this.config.dec * tickScale);
       this.engineLoad = 0;
+      this.jakeBrakeActive = false;
+      this.overRevActive = false;
+      this.clutchEngaged = false;
+      this.virtualSpeed = Math.max(0, this.virtualSpeed - 80 * dt);
 
       this.stoppingElapsedSeconds += dt;
       if (this.stoppingElapsedSeconds >= this.stoppingDurationSeconds) {
@@ -480,6 +970,9 @@ export class EnginePhysics {
       this.currentRpm = 0;
       this.currentThrottleFaded = 0;
       this.engineLoad = 0;
+      this.jakeBrakeActive = false;
+      this.overRevActive = false;
+      this.virtualSpeed = 0;
       if (this.parkingBrakeElapsedSeconds >= this.parkingBrakeDurationSeconds) {
         this.engineState = ENGINE_STATE.OFF;
       }
@@ -491,41 +984,21 @@ export class EnginePhysics {
       this.currentThrottleFaded = Math.max(0, this.currentThrottleFaded - faderStep);
       this.currentRpm = Math.max(0, this.currentRpm - this.config.dec * tickScale);
       this.engineLoad = 0;
+      this.jakeBrakeActive = false;
+      this.overRevActive = false;
+      this.clutchEngaged = false;
+      this.virtualSpeed = Math.max(0, this.virtualSpeed - 80 * dt);
       return this.getState();
     }
 
     // ENGINE_STATE.RUNNING
-    this.targetRpm = reMap(CURVE_LINEAR_HEAVY_TRUCK, this.currentThrottle);
-
-    if (this.currentThrottleFaded < this.currentThrottle) {
-      this.currentThrottleFaded = Math.min(
-        this.currentThrottle,
-        this.currentThrottleFaded + faderStep
-      );
-    } else if (this.currentThrottleFaded > this.currentThrottle) {
-      this.currentThrottleFaded = Math.max(
-        this.currentThrottle,
-        this.currentThrottleFaded - faderStep
-      );
+    if (this.config.gearboxMode === GEARBOX_MODES.DIRECT || this.currentGear === 0) {
+      this.stepRunningDirect(faderStep, tickScale);
+    } else {
+      this.stepRunningGeared(dt, faderStep, tickScale);
     }
 
-    if (this.targetRpm > this.currentRpm) {
-      this.currentRpm = Math.min(
-        this.targetRpm,
-        this.currentRpm + this.config.acc * tickScale,
-        MAX_RPM_UNITS
-      );
-    } else if (this.targetRpm < this.currentRpm) {
-      this.currentRpm = Math.max(
-        this.targetRpm,
-        this.currentRpm - this.config.dec * tickScale,
-        MIN_RPM_UNITS
-      );
-    }
-
-    this.engineLoad = clamp(this.currentThrottle - this.currentRpm, 0, 180);
-
-    // Wastegate automático em queda brusca de acelerador (src.ino linha 3998)
+    // Wastegate automático em queda brusca de acelerador (suprimido durante redução de marcha)
     if (this.wastegateCooldownRemaining > 0) {
       this.wastegateCooldownRemaining = Math.max(0, this.wastegateCooldownRemaining - dt);
     }
@@ -534,6 +1007,7 @@ export class EnginePhysics {
       this.recentThrottlePeak - dt * 65
     );
     if (
+      this.shiftDirection >= 0 &&
       this.currentRpm > 80 &&
       this.recentThrottlePeak - this.currentThrottle > this.config.wastegateDropThreshold &&
       this.wastegateCooldownRemaining <= 0
@@ -582,6 +1056,14 @@ export class EnginePhysics {
     let revGain = 0;
 
     if (isRunning) {
+      const screamFloor =
+        this.currentGear >= 1 &&
+        !this.jakeBrakeActive &&
+        (this.overRevActive || (this.shiftDirection < 0 && this.currentRpm > 200))
+          ? clamp((this.currentRpm - 180) * 1.65, 0, MAX_RPM_UNITS)
+          : 0;
+      const revEnergyThrottle = Math.max(this.currentThrottleFaded, screamFloor);
+
       const throttleDependentIdlePct = linearMap(
         this.currentThrottleFaded,
         0,
@@ -590,7 +1072,7 @@ export class EnginePhysics {
         this.config.fullThrottleVolumePercentage
       );
       const throttleDependentRevPct = linearMap(
-        this.currentThrottleFaded,
+        revEnergyThrottle,
         0,
         MAX_RPM_UNITS,
         this.config.engineRevVolumePercentage,
@@ -613,7 +1095,7 @@ export class EnginePhysics {
       (this.config.startVolumePercentage / 100);
 
     let knockGain = 0;
-    if (isRunning) {
+    if (isRunning && !this.jakeBrakeActive) {
       const throttleDependentKnockPct =
         this.currentThrottleFaded > this.config.dieselKnockStartPoint
           ? linearMap(
@@ -629,13 +1111,39 @@ export class EnginePhysics {
         (clamp(throttleDependentKnockPct, 0, 100) / 100);
     }
 
+    const rpmDependentJakePct = isRunning
+      ? linearMap(
+          clamp(this.currentRpm, 0, MAX_RPM_UNITS),
+          0,
+          MAX_RPM_UNITS,
+          this.config.jakeBrakeIdleVolumePercentage,
+          100
+        )
+      : 0;
+    const jakeBrakeGain =
+      (clamp(rpmDependentJakePct, 0, 100) / 100) *
+      (this.config.jakeBrakeVolumePercentage / 100);
+
     const wastegateGain =
       (this.config.wastegateVolumePercentage / 100) * this.wastegateLatchedFactor;
 
     const airBrakeGain = this.config.brakeVolumePercentage / 100;
     const parkingBrakeGain = this.config.parkingBrakeVolumePercentage / 100;
+    const shiftingGain = this.config.shiftingVolumePercentage / 100;
     const hornGain = this.config.hornVolumePercentage / 100;
     const masterGain = this.config.masterVolumePercentage / 100;
+
+    const loadNorm = clamp(this.engineLoad / 180, 0, 1);
+    const rpmNorm = clamp(this.currentRpm / MAX_RPM_UNITS, 0, 1);
+    let timbreOpen = loadNorm * 0.72 + rpmNorm * 0.28;
+    if (this.overRevActive) {
+      timbreOpen = Math.max(timbreOpen, 0.96);
+    } else if (this.jakeBrakeActive) {
+      timbreOpen = Math.max(timbreOpen, 0.62);
+    }
+    const minCut = Math.max(100, this.config.lpfMinCutoffHz);
+    const maxCut = Math.max(minCut + 100, this.config.lpfMaxCutoffHz);
+    const lpfCutoffHz = minCut * Math.pow(maxCut / minCut, clamp(timbreOpen, 0, 1));
 
     return {
       engineState: this.engineState,
@@ -657,16 +1165,33 @@ export class EnginePhysics {
       wastegateGain,
       airBrakeGain,
       parkingBrakeGain,
+      shiftingGain,
+      jakeBrakeGain,
       hornGain,
       masterGain,
       startSeq: this.startSeq,
       wastegateSeq: this.wastegateSeq,
       airBrakeSeq: this.airBrakeSeq,
       parkingBrakeSeq: this.parkingBrakeSeq,
+      shiftingSeq: this.shiftingSeq,
       hornActive: this.hornActive,
+      jakeBrakeActive: this.jakeBrakeActive,
+      jakeBrakeAuto: this.config.jakeBrakeAuto,
+      gearboxMode: this.config.gearboxMode,
+      currentGear: this.currentGear,
+      gearRatios: [...this.config.gearRatios],
+      virtualSpeed: this.virtualSpeed,
+      displaySpeedKmh: this.virtualSpeed * VIRTUAL_SPEED_TO_KMH,
+      clutchEngaged: this.clutchEngaged,
+      shiftInProgress: this.shiftInProgress,
+      shiftDirection: this.shiftDirection,
+      overRevActive: this.overRevActive,
       knockInterval: this.config.dieselKnockInterval,
       knockCylinderMode: this.config.knockCylinderMode,
       knockAdaptiveFactor: this.config.dieselKnockAdaptiveVolumePercentage / 100,
+      lpfEnabled: this.config.lpfEnabled,
+      lpfCutoffHz,
+      bitDepth: this.config.bitDepth,
       clipMode: this.config.clipMode,
       clipDrive: this.config.clipDrive
     };

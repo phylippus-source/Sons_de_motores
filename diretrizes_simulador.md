@@ -68,7 +68,7 @@ Para garantir que o código JS seja facilmente traduzido para C++ embarcado:
   * Adicionar partida (`Start`), desligamento suave (`Stopping`), `Diesel Knock` sincronizado com o ciclo do `Idle`, `Wastegate` e freio a ar.
   * Implementar *soft clipping* e comparar visualmente no osciloscópio com o corte seco (`constrain`).
 * **Fase 3 — Realismo Avançado:**
-  * Câmbio automático/manual virtual (3 marchas) com som de troca.
+  * Câmbio automático/manual virtual de 6 marchas (5 marchas + 6ª Overdrive, relações configuráveis e redução múltipla) com som de troca.
   * `Jake Brake` (freio-motor).
   * Filtro passa-baixa dinâmico (muda o timbre conforme a carga do motor).
   * Chave seletora **8 bits (simula DAC interno) vs. 16 bits (simula I2S MAX98357A)**.

@@ -8,13 +8,13 @@
     rel="icon"
     href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%230b0d14'/><path d='M4 18h5l3-9 5 14 4-9 3 4h4' fill='none' stroke='%2384ff33' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/></svg>"
   />
-  <link rel="stylesheet" href="./styles.css?v=2.2" />
+  <link rel="stylesheet" href="./styles.css?v=3.0" />
 </head>
 <body>
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
-        <span class="brand-badge">FASE 2.2 · EVENTOS &amp; DSP</span>
+        <span class="brand-badge">FASE 3 · CÂMBIO 6M (OD) &amp; REALISMO DSP</span>
         <div>
           <h1>Simulador Clean-Room de Som Diesel</h1>
           <p class="subtitle">Bancada PC (AudioWorklet DDS) → Porte 1:1 para ESP32</p>
@@ -158,14 +158,34 @@
             <div id="horn-meta" class="mini-meta">—</div>
             <div id="horn-status" class="mini-status"></div>
           </div>
+
+          <div class="mini-dropzone" id="dropzone-shifting" tabindex="0">
+            <div class="mini-top">
+              <strong>Shifting</strong>
+              <label class="btn btn-mini" for="file-shifting">.h</label>
+              <input id="file-shifting" type="file" accept=".h,.hpp" class="sr-only" />
+            </div>
+            <div id="shifting-meta" class="mini-meta">—</div>
+            <div id="shifting-status" class="mini-status"></div>
+          </div>
+
+          <div class="mini-dropzone" id="dropzone-jakeBrake" tabindex="0">
+            <div class="mini-top">
+              <strong>Jake Brake</strong>
+              <label class="btn btn-mini" for="file-jakeBrake">.h</label>
+              <input id="file-jakeBrake" type="file" accept=".h,.hpp" class="sr-only" />
+            </div>
+            <div id="jakeBrake-meta" class="mini-meta">—</div>
+            <div id="jakeBrake-status" class="mini-status"></div>
+          </div>
         </div>
       </section>
 
-      <!-- Painel 2: Acelerador e Parâmetros da Física -->
+      <!-- Painel 2: Acelerador, Câmbio 6 Marchas e Parâmetros da Física -->
       <section class="panel" aria-labelledby="title-physics">
         <div class="panel-header">
-          <h2 id="title-physics">2. Acelerador &amp; Física do Motor</h2>
-          <span class="chip">reMap · Inércia 2ms</span>
+          <h2 id="title-physics">2. Acelerador, Câmbio 6M (OD) &amp; Física</h2>
+          <span class="chip">reMap · 6 Marchas · 2ms</span>
         </div>
 
         <div class="throttle-card">
@@ -183,11 +203,102 @@
             class="throttle-slider"
           />
           <div class="shortcut-row">
-            <span><kbd>W</kbd> / <kbd>↑</kbd> Acelerar</span>
-            <span><kbd>S</kbd> / <kbd>↓</kbd> Reduzir</span>
-            <span><kbd>0</kbd> Marcha Lenta</span>
-            <span><kbd>E</kbd> Partida / Desligar</span>
+            <span><kbd>W</kbd>/<kbd>↑</kbd> Acelerar</span>
+            <span><kbd>S</kbd>/<kbd>↓</kbd> Reduzir</span>
+            <span><kbd>0</kbd> Lenta</span>
+            <span><kbd>A</kbd>/<kbd>D</kbd> Marchas</span>
+            <span><kbd>1</kbd>–<kbd>6</kbd>/<kbd>N</kbd> Direta</span>
+            <span><kbd>E</kbd> Motor</span>
           </div>
+        </div>
+
+        <div class="gearbox-card">
+          <div class="gearbox-top">
+            <div class="gear-mode-switch" role="group" aria-label="Modo do câmbio">
+              <button type="button" id="btn-gear-auto" class="btn btn-mode is-active">
+                AUTO (6M)
+              </button>
+              <button type="button" id="btn-gear-manual" class="btn btn-mode">
+                MANUAL (6M)
+              </button>
+              <button type="button" id="btn-gear-neutral" class="btn btn-mode">
+                NEUTRO <kbd>N</kbd>
+              </button>
+            </div>
+            <div class="gear-visor">
+              <span id="gear-display" class="gear-digit">1ª</span>
+              <span id="val-speed-kmh" class="mono-value">0 km/h</span>
+              <span id="shift-badge" class="shift-badge">ENGATADA</span>
+            </div>
+          </div>
+
+          <div class="gear-buttons-row" role="group" aria-label="Seleção manual de marchas">
+            <button type="button" id="btn-gear-down" class="btn btn-gear">
+              − <kbd>A</kbd>
+            </button>
+            <button type="button" class="btn btn-gear is-active" data-gear="1">1ª</button>
+            <button type="button" class="btn btn-gear" data-gear="2">2ª</button>
+            <button type="button" class="btn btn-gear" data-gear="3">3ª</button>
+            <button type="button" class="btn btn-gear" data-gear="4">4ª</button>
+            <button type="button" class="btn btn-gear" data-gear="5">5ª</button>
+            <button type="button" class="btn btn-gear" data-gear="6">6ª OD</button>
+            <button type="button" id="btn-gear-up" class="btn btn-gear">
+              + <kbd>D</kbd>
+            </button>
+          </div>
+
+          <details class="ratios-drawer">
+            <summary>Ajustar Relações de Marcha (1ª a 6ª Overdrive)</summary>
+            <div class="ratios-grid">
+              <div class="control-row">
+                <div class="control-head">
+                  <label for="ratio-gear-1">Relação 1ª</label>
+                  <span id="val-ratio-1" class="mono-value">3.80×</span>
+                </div>
+                <input id="ratio-gear-1" type="range" min="1.5" max="5.0" step="0.05" value="3.80" />
+              </div>
+              <div class="control-row">
+                <div class="control-head">
+                  <label for="ratio-gear-2">Relação 2ª</label>
+                  <span id="val-ratio-2" class="mono-value">2.70×</span>
+                </div>
+                <input id="ratio-gear-2" type="range" min="1.2" max="4.0" step="0.05" value="2.70" />
+              </div>
+              <div class="control-row">
+                <div class="control-head">
+                  <label for="ratio-gear-3">Relação 3ª</label>
+                  <span id="val-ratio-3" class="mono-value">1.95×</span>
+                </div>
+                <input id="ratio-gear-3" type="range" min="1.0" max="3.2" step="0.05" value="1.95" />
+              </div>
+              <div class="control-row">
+                <div class="control-head">
+                  <label for="ratio-gear-4">Relação 4ª</label>
+                  <span id="val-ratio-4" class="mono-value">1.42×</span>
+                </div>
+                <input id="ratio-gear-4" type="range" min="0.85" max="2.4" step="0.05" value="1.42" />
+              </div>
+              <div class="control-row">
+                <div class="control-head">
+                  <label for="ratio-gear-5">Relação 5ª</label>
+                  <span id="val-ratio-5" class="mono-value">1.00×</span>
+                </div>
+                <input id="ratio-gear-5" type="range" min="0.7" max="1.8" step="0.05" value="1.00" />
+              </div>
+              <div class="control-row">
+                <div class="control-head">
+                  <label for="ratio-gear-6">6ª Overdrive</label>
+                  <span id="val-ratio-6" class="mono-value">0.78×</span>
+                </div>
+                <input id="ratio-gear-6" type="range" min="0.55" max="1.3" step="0.02" value="0.78" />
+              </div>
+            </div>
+            <div class="ratios-footer">
+              <button type="button" id="btn-reset-ratios" class="btn btn-small">
+                Restaurar Relações Padrão
+              </button>
+            </div>
+          </details>
         </div>
 
         <div class="sliders-grid">
@@ -257,17 +368,17 @@
         </div>
       </section>
 
-      <!-- Painel 3: Eventos Discretos, Diesel Knock & Proteção de Pico -->
+      <!-- Painel 3: Eventos Discretos, Diesel Knock, Jake Brake, LPF & DAC -->
       <section class="panel panel-wide" aria-labelledby="title-events">
         <div class="panel-header">
-          <h2 id="title-events">3. Eventos Discretos, Diesel Knock &amp; Proteção de Pico</h2>
-          <span class="chip">Taxa Fixa + Padé tanh()</span>
+          <h2 id="title-events">3. Eventos Discretos, Knock, Jake Brake, LPF Dinâmico &amp; DAC</h2>
+          <span class="chip">Taxa Fixa · IIR 2-Polos · 8/16-bit</span>
         </div>
 
         <div class="phase2-grid">
-          <!-- Disparos Manuais -->
+          <!-- Disparos Manuais + Jake Brake -->
           <div class="subcard">
-            <h3>Disparos Manuais &amp; Atalhos</h3>
+            <h3>Disparos Manuais &amp; Freio-Motor</h3>
             <div class="event-buttons-grid">
               <button type="button" id="btn-horn" class="btn btn-event">
                 Buzina (Segurar) <kbd>Espaço</kbd>
@@ -281,12 +392,29 @@
               <button type="button" id="btn-parking-brake" class="btn btn-event">
                 Freio Estac. <kbd>P</kbd>
               </button>
+              <button type="button" id="btn-jake-brake" class="btn btn-event">
+                Jake Brake (Seg.) <kbd>J</kbd>
+              </button>
+              <button type="button" id="btn-jake-auto" class="btn btn-toggle-feature is-active">
+                Jake Auto: ON
+              </button>
             </div>
-            <p class="sub-note">
-              Wastegate também dispara automaticamente ao soltar o acelerador rápido (queda &gt; 70,
-              cooldown 1 s). Partida dispara Freio a Ar ao estabilizar; Desligamento aciona Freio de
-              Estacionamento ao apagar.
-            </p>
+            <div class="sliders-grid">
+              <div class="control-row">
+                <div class="control-head">
+                  <label for="slider-jake-vol">Jake Brake Vol %</label>
+                  <span id="val-jake-vol" class="mono-value">130%</span>
+                </div>
+                <input id="slider-jake-vol" type="range" min="0" max="250" step="5" value="130" />
+              </div>
+              <div class="control-row">
+                <div class="control-head">
+                  <label for="slider-shifting-vol">Shifting Vol %</label>
+                  <span id="val-shifting-vol" class="mono-value">150%</span>
+                </div>
+                <input id="slider-shifting-vol" type="range" min="0" max="250" step="5" value="150" />
+              </div>
+            </div>
           </div>
 
           <!-- Diesel Knock -->
@@ -338,9 +466,9 @@
             </div>
           </div>
 
-          <!-- Proteção de Pico -->
+          <!-- Proteção de Pico, Filtro Passa-Baixa & Quantização 8/16 bits -->
           <div class="subcard">
-            <h3>Proteção de Pico (Clipper)</h3>
+            <h3>Clipper, LPF Dinâmico &amp; DAC 8/16-bit</h3>
             <div class="clip-mode-switch" role="group" aria-label="Modo de clipping">
               <button type="button" id="btn-clip-hard" class="btn btn-clip is-active">
                 HARD (constrain)
@@ -358,10 +486,35 @@
               <input id="slider-clip-drive" type="range" min="1.0" max="3.0" step="0.05" value="1.0" />
             </div>
 
-            <p class="sub-note">
-              Suba <strong>Drive</strong> acima de 1.0× e alterne entre <strong>HARD</strong> (corte
-              plano em ±1.0) e <strong>SOFT</strong> (arredondamento suave Padé) no gráfico à direita.
-            </p>
+            <button type="button" id="btn-lpf-toggle" class="btn btn-toggle-feature is-active">
+              LPF Dinâmico: ON
+            </button>
+
+            <div class="sliders-grid">
+              <div class="control-row">
+                <div class="control-head">
+                  <label for="slider-lpf-min">LPF Mín (Hz)</label>
+                  <span id="val-lpf-min" class="mono-value">900 Hz</span>
+                </div>
+                <input id="slider-lpf-min" type="range" min="350" max="3000" step="50" value="900" />
+              </div>
+              <div class="control-row">
+                <div class="control-head">
+                  <label for="slider-lpf-max">LPF Máx (Hz)</label>
+                  <span id="val-lpf-max" class="mono-value">7500 Hz</span>
+                </div>
+                <input id="slider-lpf-max" type="range" min="2500" max="12000" step="100" value="7500" />
+              </div>
+            </div>
+
+            <div class="clip-mode-switch" role="group" aria-label="Resolução de saída">
+              <button type="button" id="btn-bits-16" class="btn btn-clip is-active">
+                16-bit I2S (MAX98357A)
+              </button>
+              <button type="button" id="btn-bits-8" class="btn btn-clip">
+                8-bit DAC (ESP32)
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -389,6 +542,8 @@
           <span class="sound-pill" data-sound="wastegate">WASTEGATE</span>
           <span class="sound-pill" data-sound="airBrake">AIR BRAKE</span>
           <span class="sound-pill" data-sound="parkingBrake">PARK BRAKE</span>
+          <span class="sound-pill" data-sound="shifting">SHIFT</span>
+          <span class="sound-pill" data-sound="jakeBrake">JAKE BRAKE</span>
           <span class="sound-pill" data-sound="horn">HORN</span>
         </div>
 
@@ -398,7 +553,7 @@
             <strong id="tel-current-rpm" class="metric-value">0</strong>
           </div>
           <div class="metric-card">
-            <span class="metric-label">Target RPM (reMap)</span>
+            <span class="metric-label">Target RPM</span>
             <strong id="tel-target-rpm" class="metric-value">0</strong>
           </div>
           <div class="metric-card">
@@ -412,6 +567,18 @@
           <div class="metric-card">
             <span class="metric-label">Carga</span>
             <strong id="tel-load" class="metric-value">0</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">Marcha / Vel.</span>
+            <strong id="tel-gear-speed" class="metric-value">1ª · 0 km/h</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">Corte LPF</span>
+            <strong id="tel-lpf-cutoff" class="metric-value">900 Hz</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">Saída DAC/I2S</span>
+            <strong id="tel-bit-depth" class="metric-value">16-bit I2S</strong>
           </div>
           <div class="metric-card">
             <span class="metric-label">Pico Pré → Saída</span>
@@ -441,6 +608,6 @@
     </main>
   </div>
 
-  <script type="module" src="./src/ui.js?v=2.2"></script>
+  <script type="module" src="./src/ui.js?v=3.0"></script>
 </body>
 </html>

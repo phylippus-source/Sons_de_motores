@@ -432,7 +432,64 @@ export function createSyntheticHornWave(sampleRate = 22050) {
 }
 
 /**
- * Cria o conjunto completo de fallbacks sintéticos da Fase 2.
+ * Gera som sintético de troca de marcha (engate mecânico + sopro pneumático curto, ~0.17 s).
+ */
+export function createSyntheticShiftingWave(sampleRate = 22050) {
+  const safeRate = Math.max(1000, Math.trunc(sampleRate));
+  const count = Math.round(safeRate * 0.17);
+  const raw = new Float64Array(count);
+  const rand = createPrng(0x53484946);
+  const twoPi = Math.PI * 2;
+  let lp = 0;
+
+  for (let i = 0; i < count; i++) {
+    const t = i / safeRate;
+    const noise = rand();
+    lp += 0.22 * (noise - lp);
+    const puff = noise - lp;
+
+    const clunkEnv = Math.exp(-t * 58) * Math.min(1, i / (safeRate * 0.002));
+    const clunk =
+      (Math.sin(twoPi * 165 * t) + 0.7 * Math.sin(twoPi * 410 * t) + 0.45 * Math.sin(twoPi * 890 * t)) *
+      clunkEnv;
+
+    const puffProgress = Math.max(0, t - 0.03);
+    const puffEnv = t > 0.03 ? Math.exp(-puffProgress * 22) * Math.min(1, puffProgress / 0.01) : 0;
+    const fadeOut = Math.min(1, (count - 1 - i) / (safeRate * 0.012));
+    raw[i] = (clunk * 0.9 + puff * puffEnv * 0.85) * fadeOut;
+  }
+
+  return finalizeWave(raw, safeRate, 'synthetic_shifting (fallback)', 'shiftingSamples', 100);
+}
+
+/**
+ * Gera onda periódica sintética de freio-motor Jake Brake (descompressão grave em 4 pulsos/ciclo).
+ */
+export function createSyntheticJakeBrakeWave(sampleRate = 22050, sampleCount = 4410) {
+  const twoPi = Math.PI * 2;
+  const baseCycles = 8;
+
+  return buildPeriodicWave(
+    sampleCount,
+    sampleRate,
+    'synthetic_jake_brake (fallback)',
+    'jakeBrakeSamples',
+    (t) => {
+      const base = twoPi * baseCycles * t;
+      const compressionPulse = 0.35 + 0.65 * Math.pow(0.5 - 0.5 * Math.cos(twoPi * 4 * t), 1.4);
+      const exhaustBark =
+        1.0 * Math.sin(base) +
+        0.65 * Math.sin(3 * base + 0.25) +
+        0.4 * Math.sin(5 * base + 0.5) +
+        0.25 * Math.sin(7 * base) +
+        0.2 * Math.sin(2 * base + 0.4);
+      return exhaustBark * compressionPulse;
+    }
+  );
+}
+
+/**
+ * Cria o conjunto completo de fallbacks sintéticos de 10 canais (Fases 1–3).
  */
 export function createSyntheticSoundPack(sampleRate = 22050) {
   return {
@@ -443,6 +500,8 @@ export function createSyntheticSoundPack(sampleRate = 22050) {
     wastegate: createSyntheticWastegateWave(sampleRate),
     airBrake: createSyntheticAirBrakeWave(sampleRate),
     parkingBrake: createSyntheticParkingBrakeWave(sampleRate),
-    horn: createSyntheticHornWave(sampleRate)
+    horn: createSyntheticHornWave(sampleRate),
+    shifting: createSyntheticShiftingWave(sampleRate),
+    jakeBrake: createSyntheticJakeBrakeWave(sampleRate)
   };
 }

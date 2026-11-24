@@ -666,8 +666,159 @@ kbd {
 
 .telemetry-strip {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 9px;
+}
+
+.gearbox-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-purple);
+  border-radius: 10px;
+  padding: 11px 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.gearbox-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gear-mode-switch {
+  display: flex;
+  gap: 6px;
+}
+
+.btn-mode {
+  padding: 5px 9px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+}
+
+.btn-mode.is-active {
+  border-color: var(--green-lime);
+  background: rgba(132, 255, 51, 0.16);
+  color: var(--green-lime);
+}
+
+.gear-visor {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-mono);
+}
+
+.gear-digit {
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--green-lime);
+  background: #0b0d14;
+  border: 1px solid var(--green-olive);
+  border-radius: 7px;
+  padding: 2px 10px;
+  min-width: 54px;
+  text-align: center;
+}
+
+.shift-badge {
+  font-size: 0.7rem;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-purple);
+  color: var(--text-muted);
+  background: #0b0d14;
+}
+
+.shift-badge.is-shifting {
+  border-color: var(--cyan);
+  color: var(--cyan);
+  background: rgba(34, 211, 238, 0.14);
+}
+
+.shift-badge.is-overrev {
+  border-color: var(--clip-red);
+  color: var(--clip-red);
+  background: rgba(255, 42, 109, 0.18);
+}
+
+.gear-buttons-row {
+  display: grid;
+  grid-template-columns: 1.1fr repeat(6, minmax(0, 1fr)) 1.1fr;
+  gap: 5px;
+}
+
+.btn-gear {
+  padding: 6px 4px;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  text-align: center;
+}
+
+.btn-gear.is-active {
+  border-color: var(--green-lime);
+  background: rgba(132, 255, 51, 0.18);
+  color: var(--green-lime);
+  box-shadow: 0 0 8px rgba(132, 255, 51, 0.18);
+}
+
+.ratios-drawer {
+  border-top: 1px dashed rgba(44, 36, 74, 0.9);
+  padding-top: 7px;
+}
+
+.ratios-drawer summary {
+  cursor: pointer;
+  font-size: 0.76rem;
+  color: var(--cyan);
+  user-select: none;
+}
+
+.ratios-grid {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ratios-footer {
+  margin-top: 8px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.btn-toggle-feature {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  padding: 7px 10px;
+}
+
+.btn-toggle-feature.is-active {
+  border-color: var(--green-lime);
+  background: rgba(132, 255, 51, 0.15);
+  color: var(--green-lime);
+}
+
+.btn-clip.is-active#btn-bits-16 {
+  border-color: var(--green-lime);
+  background: rgba(132, 255, 51, 0.15);
+  color: var(--green-lime);
+}
+
+.btn-clip.is-active#btn-bits-8 {
+  border-color: var(--purple);
+  background: rgba(168, 85, 247, 0.24);
+  color: #f3e8ff;
+}
+
+.mini-dropzone-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
 }
 
 .metric-card {

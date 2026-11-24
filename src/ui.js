@@ -1,11 +1,13 @@
-import { parseSoundHeader, createSyntheticSoundPack } from './h_parser.js?v=2.2';
+import { parseSoundHeader, createSyntheticSoundPack } from './h_parser.js?v=3.0';
 import {
   EnginePhysics,
   DEFAULT_ENGINE_CONFIG,
+  DEFAULT_GEAR_RATIOS,
   ENGINE_STATE,
+  GEARBOX_MODES,
   clamp
-} from './physics.js?v=2.2';
-import { hardClipSample, softClipSample } from './dsp_engine.js?v=2.2';
+} from './physics.js?v=3.0';
+import { hardClipSample, softClipSample } from './dsp_engine.js?v=3.0';
 
 const SOUNDS_BASE = './referencia/Rc_Engine_Sound_ESP32/src/vehicles/sounds/';
 const CHANNEL_NAMES = [
@@ -16,6 +18,8 @@ const CHANNEL_NAMES = [
   'wastegate',
   'airBrake',
   'parkingBrake',
+  'shifting',
+  'jakeBrake',
   'horn'
 ];
 
@@ -38,6 +42,9 @@ const PRESETS = {
       wastegateVolumePercentage: 250,
       brakeVolumePercentage: 150,
       parkingBrakeVolumePercentage: 150,
+      shiftingVolumePercentage: 150,
+      jakeBrakeVolumePercentage: 130,
+      jakeBrakeMinRpm: 180,
       hornVolumePercentage: 120
     }
   },
@@ -51,6 +58,8 @@ const PRESETS = {
       wastegate: '1000HpScaniaV8wastegate.h',
       airBrake: 'TruckAirBrakes2.h',
       parkingBrake: 'ParkingBrake.h',
+      shifting: 'ClunkingGearShifting.h',
+      jakeBrake: 'ScaniaV8jakebrake.h',
       horn: 'ScaniaV8trainHorn.h'
     },
     config: {
@@ -68,6 +77,9 @@ const PRESETS = {
       wastegateVolumePercentage: 250,
       brakeVolumePercentage: 150,
       parkingBrakeVolumePercentage: 150,
+      shiftingVolumePercentage: 150,
+      jakeBrakeVolumePercentage: 120,
+      jakeBrakeMinRpm: 180,
       hornVolumePercentage: 120
     }
   },
@@ -81,6 +93,8 @@ const PRESETS = {
       wastegate: 'UnimogU1000TurboWastegate.h',
       airBrake: 'TruckAirBrakes2.h',
       parkingBrake: 'ParkingBrake.h',
+      shifting: 'ClunkingGearShifting.h',
+      jakeBrake: 'JakeBrake.h',
       horn: 'CaboverCAThorn.h'
     },
     config: {
@@ -98,6 +112,9 @@ const PRESETS = {
       wastegateVolumePercentage: 200,
       brakeVolumePercentage: 150,
       parkingBrakeVolumePercentage: 150,
+      shiftingVolumePercentage: 200,
+      jakeBrakeVolumePercentage: 130,
+      jakeBrakeMinRpm: 180,
       hornVolumePercentage: 200
     }
   },
@@ -111,6 +128,8 @@ const PRESETS = {
       wastegate: 'UnimogU1000TurboWastegate.h',
       airBrake: 'TruckAirBrakes2.h',
       parkingBrake: 'ParkingBrake.h',
+      shifting: 'ClunkingGearShifting.h',
+      jakeBrake: '1981KenworthW900A_DetroitJakeBrake.h',
       horn: 'CaboverCAThorn.h'
     },
     config: {
@@ -128,6 +147,9 @@ const PRESETS = {
       wastegateVolumePercentage: 10,
       brakeVolumePercentage: 150,
       parkingBrakeVolumePercentage: 150,
+      shiftingVolumePercentage: 200,
+      jakeBrakeVolumePercentage: 200,
+      jakeBrakeMinRpm: 180,
       hornVolumePercentage: 200
     }
   }
@@ -144,11 +166,19 @@ const STATE_LABELS = {
 const THROTTLE_KEY_RATE_PER_SEC = 70;
 const CLIP_LATCH_MS = 250;
 const SCOPE_DISPLAY_SAMPLES = 256;
-const WORKLET_VERSION = '2.2';
+const WORKLET_VERSION = '3.0';
 
-const physics = new EnginePhysics(DEFAULT_ENGINE_CONFIG, {
-  initialState: ENGINE_STATE.OFF
-});
+const physics = new EnginePhysics(
+  {
+    ...DEFAULT_ENGINE_CONFIG,
+    gearboxMode: GEARBOX_MODES.AUTO,
+    gearRatios: [...DEFAULT_GEAR_RATIOS],
+    jakeBrakeAuto: true,
+    lpfEnabled: true,
+    bitDepth: 16
+  },
+  { initialState: ENGINE_STATE.OFF }
+);
 
 let buffers = createSyntheticSoundPack();
 
@@ -162,6 +192,7 @@ let audioInitPromise = null;
 let latestWaveform = new Float32Array(512);
 let latestPrePeakAbs = 0;
 let latestPostPeakAbs = 0;
+let latestQuantErrorRms = 0;
 let latestClipCount = 0;
 let latestActiveSounds = {};
 let clipLatchUntil = 0;
@@ -194,6 +225,19 @@ const els = {
   sliderThrottle: document.getElementById('slider-throttle'),
   valThrottle: document.getElementById('val-throttle'),
 
+  btnGearAuto: document.getElementById('btn-gear-auto'),
+  btnGearManual: document.getElementById('btn-gear-manual'),
+  btnGearNeutral: document.getElementById('btn-gear-neutral'),
+  gearDisplay: document.getElementById('gear-display'),
+  valSpeedKmh: document.getElementById('val-speed-kmh'),
+  shiftBadge: document.getElementById('shift-badge'),
+  btnGearDown: document.getElementById('btn-gear-down'),
+  btnGearUp: document.getElementById('btn-gear-up'),
+  gearButtons: Array.from(document.querySelectorAll('[data-gear]')),
+  ratioSliders: [1, 2, 3, 4, 5, 6].map((g) => document.getElementById(`ratio-gear-${g}`)),
+  ratioValues: [1, 2, 3, 4, 5, 6].map((g) => document.getElementById(`val-ratio-${g}`)),
+  btnResetRatios: document.getElementById('btn-reset-ratios'),
+
   sliderMaxRpm: document.getElementById('slider-max-rpm'),
   valMaxRpm: document.getElementById('val-max-rpm'),
   sliderAcc: document.getElementById('slider-acc'),
@@ -215,6 +259,12 @@ const els = {
   btnAirBrake: document.getElementById('btn-air-brake'),
   btnWastegate: document.getElementById('btn-wastegate'),
   btnParkingBrake: document.getElementById('btn-parking-brake'),
+  btnJakeBrake: document.getElementById('btn-jake-brake'),
+  btnJakeAuto: document.getElementById('btn-jake-auto'),
+  sliderJakeVol: document.getElementById('slider-jake-vol'),
+  valJakeVol: document.getElementById('val-jake-vol'),
+  sliderShiftingVol: document.getElementById('slider-shifting-vol'),
+  valShiftingVol: document.getElementById('val-shifting-vol'),
 
   selectKnockMode: document.getElementById('select-knock-mode'),
   sliderKnockVol: document.getElementById('slider-knock-vol'),
@@ -230,6 +280,13 @@ const els = {
   btnClipSoft: document.getElementById('btn-clip-soft'),
   sliderClipDrive: document.getElementById('slider-clip-drive'),
   valClipDrive: document.getElementById('val-clip-drive'),
+  btnLpfToggle: document.getElementById('btn-lpf-toggle'),
+  sliderLpfMin: document.getElementById('slider-lpf-min'),
+  valLpfMin: document.getElementById('val-lpf-min'),
+  sliderLpfMax: document.getElementById('slider-lpf-max'),
+  valLpfMax: document.getElementById('val-lpf-max'),
+  btnBits16: document.getElementById('btn-bits-16'),
+  btnBits8: document.getElementById('btn-bits-8'),
 
   clipIndicator: document.getElementById('clip-indicator'),
   clipIndicatorLabel: document.getElementById('clip-indicator-label'),
@@ -242,6 +299,9 @@ const els = {
   telPitch: document.getElementById('tel-pitch'),
   telDisplayRpm: document.getElementById('tel-display-rpm'),
   telLoad: document.getElementById('tel-load'),
+  telGearSpeed: document.getElementById('tel-gear-speed'),
+  telLpfCutoff: document.getElementById('tel-lpf-cutoff'),
+  telBitDepth: document.getElementById('tel-bit-depth'),
   telPeak: document.getElementById('tel-peak'),
   telClipCount: document.getElementById('tel-clip-count'),
   telCrossfadeText: document.getElementById('tel-crossfade-text'),
@@ -389,11 +449,11 @@ async function loadPreset(presetId) {
     }
     physics.updateConfig(preset.config);
     syncConfigUiFromPhysics();
-    setPresetFeedback('Pacote completo de fallback sintético carregado (8 canais).');
+    setPresetFeedback('Pacote completo de fallback sintético carregado (10 canais).');
     return;
   }
 
-  setPresetFeedback(`Carregando preset ${preset.label} (8 canais)...`);
+  setPresetFeedback(`Carregando preset ${preset.label} (10 canais)...`);
   try {
     const entries = await Promise.all(
       CHANNEL_NAMES.map(async (ch) => {
@@ -406,7 +466,7 @@ async function loadPreset(presetId) {
     }
     physics.updateConfig(preset.config);
     syncConfigUiFromPhysics();
-    setPresetFeedback(`Preset ${preset.label} carregado com 8 canais reais (.h).`);
+    setPresetFeedback(`Preset ${preset.label} carregado com 10 canais reais (.h).`);
   } catch (err) {
     setPresetFeedback(`Falha ao carregar ${preset.label}: ${err.message}`, true);
   }
@@ -554,6 +614,9 @@ function handleWorkletTelemetry(msg) {
   if (Number.isFinite(msg.postClipPeakAbs)) {
     latestPostPeakAbs = msg.postClipPeakAbs;
   }
+  if (Number.isFinite(msg.quantErrorRms)) {
+    latestQuantErrorRms = msg.quantErrorRms;
+  }
   if (Number.isFinite(msg.clipCount)) {
     latestClipCount = msg.clipCount;
   }
@@ -566,6 +629,50 @@ function handleWorkletTelemetry(msg) {
   if (Number.isFinite(msg.blockSize) && msg.blockSize !== currentBlockSize) {
     currentBlockSize = msg.blockSize;
     updateAudioStatusUi();
+  }
+}
+
+function formatGearLabel(gear) {
+  if (gear === 0) return 'N';
+  if (gear === 6) return '6ª OD';
+  return `${gear}ª`;
+}
+
+function updateGearboxUi(state) {
+  const mode = state.gearboxMode;
+  els.btnGearAuto.classList.toggle('is-active', mode === GEARBOX_MODES.AUTO);
+  els.btnGearManual.classList.toggle('is-active', mode === GEARBOX_MODES.MANUAL);
+  els.btnGearNeutral.classList.toggle(
+    'is-active',
+    mode === GEARBOX_MODES.DIRECT || state.currentGear === 0
+  );
+
+  els.gearDisplay.textContent = formatGearLabel(state.currentGear);
+  els.valSpeedKmh.textContent = `${Math.round(state.displaySpeedKmh)} km/h`;
+
+  let badgeText = 'ENGATADA';
+  if (state.currentGear === 0 || mode === GEARBOX_MODES.DIRECT) {
+    badgeText = 'PONTO MORTO';
+  } else if (state.overRevActive) {
+    badgeText = 'GIRO ALTO!';
+  } else if (state.shiftInProgress) {
+    badgeText = state.shiftDirection < 0 ? 'REDUZINDO!' : 'TROCANDO...';
+  } else if (state.jakeBrakeActive) {
+    badgeText = 'FREIO MOTOR';
+  } else if (!state.clutchEngaged) {
+    badgeText = 'EMBREAGEM';
+  }
+
+  els.shiftBadge.textContent = badgeText;
+  els.shiftBadge.classList.toggle('is-overrev', Boolean(state.overRevActive));
+  els.shiftBadge.classList.toggle(
+    'is-shifting',
+    !state.overRevActive && Boolean(state.shiftInProgress || state.jakeBrakeActive)
+  );
+
+  for (const btn of els.gearButtons) {
+    const btnGear = Number(btn.dataset.gear);
+    btn.classList.toggle('is-active', state.currentGear === btnGear);
   }
 }
 
@@ -608,10 +715,39 @@ function syncConfigUiFromPhysics() {
   els.sliderKnockStart.value = String(cfg.dieselKnockStartPoint);
   els.valKnockStart.textContent = `${Math.round(cfg.dieselKnockStartPoint)}`;
 
+  els.sliderJakeVol.value = String(cfg.jakeBrakeVolumePercentage);
+  els.valJakeVol.textContent = `${Math.round(cfg.jakeBrakeVolumePercentage)}%`;
+  els.sliderShiftingVol.value = String(cfg.shiftingVolumePercentage);
+  els.valShiftingVol.textContent = `${Math.round(cfg.shiftingVolumePercentage)}%`;
+  els.btnJakeAuto.classList.toggle('is-active', Boolean(cfg.jakeBrakeAuto));
+  els.btnJakeAuto.textContent = cfg.jakeBrakeAuto ? 'Jake Auto: ON' : 'Jake Auto: OFF';
+
+  for (let i = 0; i < 6; i++) {
+    const ratio = cfg.gearRatios[i + 1];
+    if (els.ratioSliders[i]) {
+      els.ratioSliders[i].value = ratio.toFixed(2);
+    }
+    if (els.ratioValues[i]) {
+      els.ratioValues[i].textContent = `${ratio.toFixed(2)}×`;
+    }
+  }
+
+  els.btnLpfToggle.classList.toggle('is-active', Boolean(cfg.lpfEnabled));
+  els.btnLpfToggle.textContent = cfg.lpfEnabled ? 'LPF Dinâmico: ON' : 'LPF Dinâmico: BYPASS';
+  els.sliderLpfMin.value = String(cfg.lpfMinCutoffHz);
+  els.valLpfMin.textContent = `${Math.round(cfg.lpfMinCutoffHz)} Hz`;
+  els.sliderLpfMax.value = String(cfg.lpfMaxCutoffHz);
+  els.valLpfMax.textContent = `${Math.round(cfg.lpfMaxCutoffHz)} Hz`;
+
+  els.btnBits16.classList.toggle('is-active', cfg.bitDepth === 16);
+  els.btnBits8.classList.toggle('is-active', cfg.bitDepth === 8);
+
   els.btnClipHard.classList.toggle('is-active', cfg.clipMode === 'hard');
   els.btnClipSoft.classList.toggle('is-active', cfg.clipMode === 'soft');
   els.sliderClipDrive.value = String(cfg.clipDrive);
   els.valClipDrive.textContent = `${cfg.clipDrive.toFixed(2)}×`;
+
+  updateGearboxUi(physics.getState());
 }
 
 function bindConfigSlider(sliderEl, configKey) {
@@ -619,6 +755,53 @@ function bindConfigSlider(sliderEl, configKey) {
     physics.updateConfig({ [configKey]: Number(sliderEl.value) });
     syncConfigUiFromPhysics();
   });
+}
+
+function pushCurrentPhysicsImmediate() {
+  if (audioContext && audioContext.state === 'running') {
+    sendPhysicsToWorklet(physics.getState(), false);
+  }
+}
+
+function selectGearboxMode(mode) {
+  physics.setGearboxMode(mode);
+  const state = physics.getState();
+  updateGearboxUi(state);
+  if (audioContext && audioContext.state === 'running') {
+    sendPhysicsToWorklet(state, false);
+  }
+}
+
+function selectManualGear(gear) {
+  if (gear === 0) {
+    selectGearboxMode(GEARBOX_MODES.DIRECT);
+    return;
+  }
+  if (physics.config.gearboxMode !== GEARBOX_MODES.MANUAL) {
+    physics.setGearboxMode(GEARBOX_MODES.MANUAL);
+  }
+  physics.setGear(gear);
+  const state = physics.getState();
+  updateGearboxUi(state);
+  if (audioContext && audioContext.state === 'running') {
+    sendPhysicsToWorklet(state, false);
+  }
+}
+
+function stepManualGear(delta) {
+  if (physics.config.gearboxMode !== GEARBOX_MODES.MANUAL) {
+    physics.setGearboxMode(GEARBOX_MODES.MANUAL);
+  }
+  if (delta > 0) {
+    physics.shiftUp();
+  } else {
+    physics.shiftDown();
+  }
+  const state = physics.getState();
+  updateGearboxUi(state);
+  if (audioContext && audioContext.state === 'running') {
+    sendPhysicsToWorklet(state, false);
+  }
 }
 
 function setThrottleUi(percent) {
@@ -641,22 +824,34 @@ async function handleIgnitionToggle() {
   }
   physics.toggleIgnition();
   updateEngineStateUi(physics.engineState);
-  if (audioContext && audioContext.state === 'running') {
-    sendPhysicsToWorklet(physics.getState(), false);
-  }
+  pushCurrentPhysicsImmediate();
 }
 
 async function triggerOneShotEvent(triggerFn) {
   await ensureAudioRunning().catch(() => {});
   triggerFn();
-  if (audioContext && audioContext.state === 'running') {
-    sendPhysicsToWorklet(physics.getState(), false);
-  }
+  pushCurrentPhysicsImmediate();
 }
 
 function setHornPressed(active) {
   physics.setHornActive(active);
   els.btnHorn.classList.toggle('is-active', active);
+  if (audioContext && audioContext.state === 'running') {
+    sendPhysicsToWorklet(physics.getState(), false);
+  } else if (active) {
+    ensureAudioRunning()
+      .then((ok) => {
+        if (ok && audioContext && audioContext.state === 'running') {
+          sendPhysicsToWorklet(physics.getState(), false);
+        }
+      })
+      .catch(() => {});
+  }
+}
+
+function setJakeBrakePressed(active) {
+  physics.setJakeBrakeManual(active);
+  els.btnJakeBrake.classList.toggle('is-active', active);
   if (audioContext && audioContext.state === 'running') {
     sendPhysicsToWorklet(physics.getState(), false);
   } else if (active) {
@@ -691,12 +886,16 @@ function updateEngineStateUi(engineState) {
 
 function updateTelemetryUi(state, now) {
   updateEngineStateUi(state.engineState);
+  updateGearboxUi(state);
 
   els.telCurrentRpm.textContent = `${Math.round(state.currentRpm)}`;
   els.telTargetRpm.textContent = `${Math.round(state.targetRpm)}`;
   els.telPitch.textContent = `${state.playbackRate.toFixed(2)}×`;
   els.telDisplayRpm.textContent = `${Math.round(state.displayRpm)}`;
   els.telLoad.textContent = `${Math.round(state.engineLoad)}`;
+  els.telGearSpeed.textContent = `${formatGearLabel(state.currentGear)} · ${Math.round(state.displaySpeedKmh)} km/h`;
+  els.telLpfCutoff.textContent = state.lpfEnabled ? `${Math.round(state.lpfCutoffHz)} Hz` : 'BYPASS';
+  els.telBitDepth.textContent = state.bitDepth === 8 ? '8-bit DAC' : '16-bit I2S';
 
   const prePct = Math.round(latestPrePeakAbs * 100);
   const postPct = Math.round(latestPostPeakAbs * 100);
@@ -911,6 +1110,19 @@ function drawOscilloscope(waveform, clipFlags, clipMode, prePeakAbs, postPeakAbs
     ctx.stroke();
   }
 
+  const state = clipFlags.state;
+  if (state) {
+    const lpfTag = state.lpfEnabled ? `LPF ${Math.round(state.lpfCutoffHz)} Hz` : 'LPF BYPASS';
+    const dacTag =
+      state.bitDepth === 8
+        ? `8-bit DAC · ΔRMS ${latestQuantErrorRms.toFixed(4)}`
+        : '16-bit I2S';
+    const hudText = `${lpfTag}  |  ${dacTag}`;
+    ctx.font = '10px Cascadia Code, Consolas, monospace';
+    ctx.fillStyle = state.bitDepth === 8 ? '#e9d5ff' : '#22d3ee';
+    ctx.fillText(hudText, Math.max(54, waveWidth - ctx.measureText(hudText).width - 8), 16);
+  }
+
   if (showTransfer) {
     const divX = waveWidth + 4;
     ctx.strokeStyle = 'rgba(44, 36, 74, 0.9)';
@@ -969,6 +1181,16 @@ function handleKeyboardShortcuts() {
       triggerOneShotEvent(() => physics.triggerWastegate());
     } else if (key === 'p' && !event.repeat) {
       triggerOneShotEvent(() => physics.triggerParkingBrake());
+    } else if (key === 'a' && !event.repeat && !isSelectInput) {
+      stepManualGear(-1);
+    } else if (key === 'd' && !event.repeat && !isSelectInput) {
+      stepManualGear(1);
+    } else if (key === 'n' && !event.repeat && !isSelectInput) {
+      selectManualGear(0);
+    } else if (key >= '1' && key <= '6' && !event.repeat && !isSelectInput) {
+      selectManualGear(Number(key));
+    } else if (key === 'j' && !event.repeat && !isSelectInput) {
+      setJakeBrakePressed(true);
     }
   });
 
@@ -980,12 +1202,15 @@ function handleKeyboardShortcuts() {
       heldKeys.delete('up');
     } else if (key === 's' || event.key === 'ArrowDown') {
       heldKeys.delete('down');
+    } else if (key === 'j') {
+      setJakeBrakePressed(false);
     }
   });
 
   window.addEventListener('blur', () => {
     heldKeys.clear();
     setHornPressed(false);
+    setJakeBrakePressed(false);
   });
 }
 
@@ -1006,11 +1231,13 @@ function tick(now) {
   } else {
     latestPrePeakAbs = 0;
     latestPostPeakAbs = 0;
+    latestQuantErrorRms = 0;
     latestClipCount = 0;
     latestActiveSounds = {};
   }
 
   const clipFlags = updateTelemetryUi(state, now);
+  clipFlags.state = state;
   drawOscilloscope(
     latestWaveform,
     clipFlags,
@@ -1073,6 +1300,47 @@ function init() {
     });
   }
 
+  els.btnGearAuto.addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    selectGearboxMode(GEARBOX_MODES.AUTO);
+  });
+  els.btnGearManual.addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    selectGearboxMode(GEARBOX_MODES.MANUAL);
+  });
+  els.btnGearNeutral.addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    selectManualGear(0);
+  });
+  els.btnGearDown.addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    stepManualGear(-1);
+  });
+  els.btnGearUp.addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    stepManualGear(1);
+  });
+  for (const btn of els.gearButtons) {
+    btn.addEventListener('click', (e) => {
+      e.currentTarget.blur();
+      selectManualGear(Number(btn.dataset.gear));
+    });
+  }
+  els.ratioSliders.forEach((slider, idx) => {
+    if (!slider) return;
+    slider.addEventListener('input', () => {
+      physics.setGearRatio(idx + 1, Number(slider.value));
+      syncConfigUiFromPhysics();
+      pushCurrentPhysicsImmediate();
+    });
+  });
+  els.btnResetRatios.addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    physics.resetGearRatios();
+    syncConfigUiFromPhysics();
+    pushCurrentPhysicsImmediate();
+  });
+
   els.btnHorn.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     setHornPressed(true);
@@ -1082,6 +1350,21 @@ function init() {
       setHornPressed(false);
     });
   }
+  els.btnJakeBrake.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    setJakeBrakePressed(true);
+  });
+  for (const evt of ['pointerup', 'pointerleave', 'pointercancel']) {
+    els.btnJakeBrake.addEventListener(evt, () => {
+      setJakeBrakePressed(false);
+    });
+  }
+  els.btnJakeAuto.addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    physics.updateConfig({ jakeBrakeAuto: !physics.config.jakeBrakeAuto });
+    syncConfigUiFromPhysics();
+    pushCurrentPhysicsImmediate();
+  });
   els.btnAirBrake.addEventListener('click', (e) => {
     e.currentTarget.blur();
     triggerOneShotEvent(() => physics.triggerAirBrake());
@@ -1110,6 +1393,25 @@ function init() {
     syncConfigUiFromPhysics();
   });
 
+  els.btnLpfToggle.addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    physics.updateConfig({ lpfEnabled: !physics.config.lpfEnabled });
+    syncConfigUiFromPhysics();
+    pushCurrentPhysicsImmediate();
+  });
+  els.btnBits16.addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    physics.updateConfig({ bitDepth: 16 });
+    syncConfigUiFromPhysics();
+    pushCurrentPhysicsImmediate();
+  });
+  els.btnBits8.addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    physics.updateConfig({ bitDepth: 8 });
+    syncConfigUiFromPhysics();
+    pushCurrentPhysicsImmediate();
+  });
+
   els.sliderThrottle.addEventListener('input', () => {
     setThrottleUi(Number(els.sliderThrottle.value));
   });
@@ -1126,6 +1428,10 @@ function init() {
   bindConfigSlider(els.sliderKnockInterval, 'dieselKnockInterval');
   bindConfigSlider(els.sliderKnockAdaptive, 'dieselKnockAdaptiveVolumePercentage');
   bindConfigSlider(els.sliderKnockStart, 'dieselKnockStartPoint');
+  bindConfigSlider(els.sliderJakeVol, 'jakeBrakeVolumePercentage');
+  bindConfigSlider(els.sliderShiftingVol, 'shiftingVolumePercentage');
+  bindConfigSlider(els.sliderLpfMin, 'lpfMinCutoffHz');
+  bindConfigSlider(els.sliderLpfMax, 'lpfMaxCutoffHz');
   bindConfigSlider(els.sliderClipDrive, 'clipDrive');
 
   handleKeyboardShortcuts();

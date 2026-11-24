@@ -1,4 +1,4 @@
-import { DieselDspEngine } from './dsp_engine.js?v=2.2';
+import { DieselDspEngine } from './dsp_engine.js?v=3.0';
 
 /**
  * Adaptador AudioWorkletProcessor do simulador Clean-Room.
@@ -18,6 +18,7 @@ class DieselWorkletProcessor extends AudioWorkletProcessor {
 
     this.accumulatedPeak = 0;
     this.accumulatedPostPeak = 0;
+    this.accumulatedQuantErrMax = 0;
     this.accumulatedClipped = false;
     this.accumulatedClipCount = 0;
     this.accumulatedActiveSounds = {
@@ -28,6 +29,8 @@ class DieselWorkletProcessor extends AudioWorkletProcessor {
       wastegate: false,
       airBrake: false,
       parkingBrake: false,
+      shifting: false,
+      jakeBrake: false,
       horn: false
     };
 
@@ -91,6 +94,7 @@ class DieselWorkletProcessor extends AudioWorkletProcessor {
       waveform: snapshot,
       peakAbs: this.accumulatedPeak,
       postClipPeakAbs: this.accumulatedPostPeak,
+      quantErrorRms: this.accumulatedQuantErrMax,
       clipped: this.accumulatedClipped,
       clipCount: this.accumulatedClipCount,
       activeSounds: this.accumulatedActiveSounds,
@@ -101,6 +105,7 @@ class DieselWorkletProcessor extends AudioWorkletProcessor {
     this.blocksSinceScopeSend = 0;
     this.accumulatedPeak = 0;
     this.accumulatedPostPeak = 0;
+    this.accumulatedQuantErrMax = 0;
     this.accumulatedClipped = false;
     this.accumulatedClipCount = 0;
     this.accumulatedActiveSounds.start = false;
@@ -110,6 +115,8 @@ class DieselWorkletProcessor extends AudioWorkletProcessor {
     this.accumulatedActiveSounds.wastegate = false;
     this.accumulatedActiveSounds.airBrake = false;
     this.accumulatedActiveSounds.parkingBrake = false;
+    this.accumulatedActiveSounds.shifting = false;
+    this.accumulatedActiveSounds.jakeBrake = false;
     this.accumulatedActiveSounds.horn = false;
   }
 
@@ -133,6 +140,9 @@ class DieselWorkletProcessor extends AudioWorkletProcessor {
     if (stats.postClipPeakAbs > this.accumulatedPostPeak) {
       this.accumulatedPostPeak = stats.postClipPeakAbs;
     }
+    if (stats.quantErrorRms > this.accumulatedQuantErrMax) {
+      this.accumulatedQuantErrMax = stats.quantErrorRms;
+    }
     if (stats.clipped) {
       this.accumulatedClipped = true;
     }
@@ -147,6 +157,8 @@ class DieselWorkletProcessor extends AudioWorkletProcessor {
     if (act.wastegate) acc.wastegate = true;
     if (act.airBrake) acc.airBrake = true;
     if (act.parkingBrake) acc.parkingBrake = true;
+    if (act.shifting) acc.shifting = true;
+    if (act.jakeBrake) acc.jakeBrake = true;
     if (act.horn) acc.horn = true;
 
     this.blocksSinceScopeSend++;

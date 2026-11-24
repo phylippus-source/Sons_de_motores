@@ -92,6 +92,30 @@ export function softClipSample(x) {
 }
 
 /**
+ * Calcula coeficiente alpha de filtro passa-baixa IIR de 1ª ordem (aplicado em cascata 2 polos).
+ */
+export function computeLpfAlpha(cutoffHz, sampleRate) {
+  if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
+    return 1.0;
+  }
+  const maxHz = sampleRate * 0.45;
+  const safeHz = Number.isFinite(cutoffHz)
+    ? Math.max(20, Math.min(cutoffHz, maxHz))
+    : maxHz;
+  const alpha = 1 - Math.exp((-2 * Math.PI * safeHz) / sampleRate);
+  return Math.max(0.001, Math.min(1.0, alpha));
+}
+
+/**
+ * Quantiza amostra normalizada em [-1, 1] simulando DAC 8-bit interno ou I2S 16-bit (MAX98357A).
+ */
+export function quantizeSample(sample, bitDepth = 16) {
+  const clamped = hardClipSample(sample);
+  const levels = bitDepth === 8 ? 128 : 32768;
+  return hardClipSample(Math.round(clamped * levels) / levels);
+}
+
+/**
  * Calcula ganho adaptativo por pulso de ignição conforme arquitetura de cilindros (src.ino 1225-1288).
  */
 export function computeKnockCylinderGain(cylinderIndex, mode, adaptiveFactor) {
@@ -134,6 +158,8 @@ export class DieselDspEngine {
       wastegate: createChannelSlot(),
       airBrake: createChannelSlot(),
       parkingBrake: createChannelSlot(),
+      shifting: createChannelSlot(),
+      jakeBrake: createChannelSlot(),
       horn: createChannelSlot()
     };
 
@@ -152,6 +178,17 @@ export class DieselDspEngine {
     this.activeKnockScale = 0;
 
     this.hornActive = false;
+    this.targetJakeMix = 0;
+    this.currentJakeMix = 0;
+
+    this.lpfEnabled = false;
+    this.lpfCutoffHz = 7500;
+    this.targetLpfAlpha = 1.0;
+    this.currentLpfAlpha = 1.0;
+    this.lpfStage1 = 0;
+    this.lpfStage2 = 0;
+
+    this.bitDepth = 16;
 
     this.clipMode = 'hard';
     this.targetClipDrive = 1.0;
@@ -161,6 +198,7 @@ export class DieselDspEngine {
     this.lastWastegateSeq = 0;
     this.lastAirBrakeSeq = 0;
     this.lastParkingBrakeSeq = 0;
+    this.lastShiftingSeq = 0;
 
     this.activeSounds = {
       start: false,
@@ -170,12 +208,17 @@ export class DieselDspEngine {
       wastegate: false,
       airBrake: false,
       parkingBrake: false,
+      shifting: false,
+      jakeBrake: false,
       horn: false
     };
 
     this.lastBlockStats = {
       peakAbs: 0,
       postClipPeakAbs: 0,
+      quantErrorRms: 0,
+      lpfCutoffHz: 7500,
+      bitDepth: 16,
       clipped: false,
       clipCount: 0,
       knockTriggersInBlock: 0,
@@ -290,8 +333,32 @@ export class DieselDspEngine {
     if (Number.isFinite(state.parkingBrakeGain) && state.parkingBrakeGain >= 0) {
       this.channels.parkingBrake.targetGain = state.parkingBrakeGain;
     }
+    if (Number.isFinite(state.shiftingGain) && state.shiftingGain >= 0) {
+      this.channels.shifting.targetGain = state.shiftingGain;
+    }
+    if (Number.isFinite(state.jakeBrakeGain) && state.jakeBrakeGain >= 0) {
+      this.channels.jakeBrake.targetGain = state.jakeBrakeGain;
+    }
     if (Number.isFinite(state.hornGain) && state.hornGain >= 0) {
       this.channels.horn.targetGain = state.hornGain;
+    }
+
+    if (typeof state.jakeBrakeActive === 'boolean') {
+      this.targetJakeMix =
+        state.jakeBrakeActive && this.engineState === 'RUNNING' ? 1.0 : 0.0;
+    } else if (this.engineState !== 'RUNNING') {
+      this.targetJakeMix = 0.0;
+    }
+
+    if (typeof state.lpfEnabled === 'boolean') {
+      this.lpfEnabled = state.lpfEnabled;
+    }
+    if (Number.isFinite(state.lpfCutoffHz) && state.lpfCutoffHz > 0) {
+      this.lpfCutoffHz = state.lpfCutoffHz;
+      this.targetLpfAlpha = computeLpfAlpha(state.lpfCutoffHz, this.outputSampleRate);
+    }
+    if (state.bitDepth === 8 || state.bitDepth === 16) {
+      this.bitDepth = state.bitDepth;
     }
 
     if (Number.isFinite(state.knockInterval) && state.knockInterval >= 1) {
@@ -342,6 +409,13 @@ export class DieselDspEngine {
         this.channels.parkingBrake.playing = true;
       }
     }
+    if (Number.isFinite(state.shiftingSeq) && state.shiftingSeq > this.lastShiftingSeq) {
+      this.lastShiftingSeq = state.shiftingSeq;
+      if (this.channels.shifting.sampleCount > 0) {
+        this.channels.shifting.phase = 0;
+        this.channels.shifting.playing = true;
+      }
+    }
 
     const nextHornActive = Boolean(state.hornActive);
     if (nextHornActive && !this.hornActive && this.channels.horn.sampleCount > 0) {
@@ -354,6 +428,8 @@ export class DieselDspEngine {
       this.currentPlaybackRate = this.targetPlaybackRate;
       this.currentMasterGain = this.targetMasterGain;
       this.currentClipDrive = this.targetClipDrive;
+      this.currentJakeMix = this.targetJakeMix;
+      this.currentLpfAlpha = this.targetLpfAlpha;
       this.channels.idle.currentGain = this.channels.idle.targetGain;
       this.channels.rev.currentGain = this.channels.rev.targetGain;
       this.channels.start.currentGain = this.channels.start.targetGain;
@@ -361,7 +437,13 @@ export class DieselDspEngine {
       this.channels.wastegate.currentGain = this.channels.wastegate.targetGain;
       this.channels.airBrake.currentGain = this.channels.airBrake.targetGain;
       this.channels.parkingBrake.currentGain = this.channels.parkingBrake.targetGain;
+      this.channels.shifting.currentGain = this.channels.shifting.targetGain;
+      this.channels.jakeBrake.currentGain = this.channels.jakeBrake.targetGain;
       this.channels.horn.currentGain = this.channels.horn.targetGain;
+      if (this.engineState === 'OFF') {
+        this.lpfStage1 = 0;
+        this.lpfStage2 = 0;
+      }
     }
   }
 
@@ -377,12 +459,16 @@ export class DieselDspEngine {
     const wastegateCh = this.channels.wastegate;
     const airBrakeCh = this.channels.airBrake;
     const parkingBrakeCh = this.channels.parkingBrake;
+    const shiftingCh = this.channels.shifting;
+    const jakeCh = this.channels.jakeBrake;
     const hornCh = this.channels.horn;
 
     const idleCount = idleCh.sampleCount;
     const idleBaseRatio = idleCount > 0 ? idleCh.sampleRate / outRate : 0;
     const revCount = revCh.sampleCount;
     const revBaseRatio = revCount > 0 ? revCh.sampleRate / outRate : 0;
+    const jakeCount = jakeCh.sampleCount;
+    const jakeBaseRatio = jakeCount > 0 ? jakeCh.sampleRate / outRate : 0;
 
     const startInc = startCh.sampleCount > 0 ? startCh.sampleRate / outRate : 0;
     const knockInc = knockCh.sampleCount > 0 ? knockCh.sampleRate / outRate : 0;
@@ -390,25 +476,36 @@ export class DieselDspEngine {
     const airBrakeInc = airBrakeCh.sampleCount > 0 ? airBrakeCh.sampleRate / outRate : 0;
     const parkingBrakeInc =
       parkingBrakeCh.sampleCount > 0 ? parkingBrakeCh.sampleRate / outRate : 0;
+    const shiftingInc = shiftingCh.sampleCount > 0 ? shiftingCh.sampleRate / outRate : 0;
     const hornInc = hornCh.sampleCount > 0 ? hornCh.sampleRate / outRate : 0;
 
     const isStarting = this.engineState === 'STARTING';
     const isRunning = this.engineState === 'RUNNING';
     const isStopping = this.engineState === 'STOPPING';
     const useSoftClip = this.clipMode === 'soft';
+    const lpfEnabled = this.lpfEnabled;
+    const bitDepth = this.bitDepth;
 
     const knockStep = idleCount > 0 ? idleCount / this.knockInterval : 0;
 
     let playbackRate = this.currentPlaybackRate;
     let masterGain = this.currentMasterGain;
     let clipDrive = this.currentClipDrive;
+    let jakeMix = this.currentJakeMix;
+    let lpfAlpha = this.currentLpfAlpha;
+    let lpfStage1 = this.lpfStage1;
+    let lpfStage2 = this.lpfStage2;
+
     let idleGain = idleCh.currentGain;
     let revGain = revCh.currentGain;
+    let jakeGain = jakeCh.currentGain;
     let idlePhase = idleCh.phase;
     let revPhase = revCh.phase;
+    let jakePhase = jakeCh.phase;
 
     let peakAbs = 0;
     let postClipPeakAbs = 0;
+    let sumQuantErrSq = 0;
     let clipCount = 0;
     let knockTriggersInBlock = 0;
 
@@ -419,26 +516,31 @@ export class DieselDspEngine {
     let hasWastegate = false;
     let hasAirBrake = false;
     let hasParkingBrake = false;
+    let hasShifting = false;
+    let hasJakeBrake = false;
     let hasHorn = false;
 
     for (let i = 0; i < frameCount; i++) {
       playbackRate += (this.targetPlaybackRate - playbackRate) * smooth;
       masterGain += (this.targetMasterGain - masterGain) * smooth;
       clipDrive += (this.targetClipDrive - clipDrive) * smooth;
+      jakeMix += (this.targetJakeMix - jakeMix) * smooth;
+      lpfAlpha += (this.targetLpfAlpha - lpfAlpha) * smooth;
 
       idleGain += (idleCh.targetGain - idleGain) * smooth;
       revGain += (revCh.targetGain - revGain) * smooth;
+      jakeGain += (jakeCh.targetGain - jakeGain) * smooth;
       startCh.currentGain += (startCh.targetGain - startCh.currentGain) * smooth;
       knockCh.currentGain += (knockCh.targetGain - knockCh.currentGain) * smooth;
       wastegateCh.currentGain += (wastegateCh.targetGain - wastegateCh.currentGain) * smooth;
       airBrakeCh.currentGain += (airBrakeCh.targetGain - airBrakeCh.currentGain) * smooth;
       parkingBrakeCh.currentGain +=
         (parkingBrakeCh.targetGain - parkingBrakeCh.currentGain) * smooth;
+      shiftingCh.currentGain += (shiftingCh.targetGain - shiftingCh.currentGain) * smooth;
       hornCh.currentGain += (hornCh.targetGain - hornCh.currentGain) * smooth;
 
       let startSample = 0;
-      let idleSample = 0;
-      let revSample = 0;
+      let motorBaseSample = 0;
 
       if (isStarting) {
         if (startCh.playing) {
@@ -446,9 +548,13 @@ export class DieselDspEngine {
           hasStart = true;
         }
       } else if (isRunning || isStopping) {
+        let idleSample = 0;
+        let revSample = 0;
+        let jakeSample = 0;
+
         if (idleCount > 0) {
           idleSample = sampleInterpolatedLoop(idleCh.samples, idleCount, idlePhase) * idleGain;
-          if (idleGain > 0.001) {
+          if (idleGain > 0.001 && jakeMix < 0.99) {
             hasIdle = true;
           }
 
@@ -460,7 +566,7 @@ export class DieselDspEngine {
           }
           idlePhase = nextIdlePhase;
 
-          if (isRunning && knockStep > 0) {
+          if (isRunning && knockStep > 0 && jakeMix < 0.5) {
             let knockTriggered = false;
             if (wrapped) {
               this.lastKnockPhase = 0;
@@ -488,7 +594,7 @@ export class DieselDspEngine {
 
         if (isRunning && revCount > 0) {
           revSample = sampleInterpolatedLoop(revCh.samples, revCount, revPhase) * revGain;
-          if (revGain > 0.001) {
+          if (revGain > 0.001 && jakeMix < 0.99) {
             hasRev = true;
           }
           let nextRevPhase = revPhase + revBaseRatio * playbackRate;
@@ -496,6 +602,24 @@ export class DieselDspEngine {
             nextRevPhase -= revCount;
           }
           revPhase = nextRevPhase;
+        }
+
+        if (isRunning && jakeCount > 0 && jakeMix > 0.001) {
+          jakeSample = sampleInterpolatedLoop(jakeCh.samples, jakeCount, jakePhase) * jakeGain;
+          if (jakeGain > 0.001) {
+            hasJakeBrake = true;
+          }
+          let nextJakePhase = jakePhase + jakeBaseRatio * playbackRate;
+          while (nextJakePhase >= jakeCount) {
+            nextJakePhase -= jakeCount;
+          }
+          jakePhase = nextJakePhase;
+        }
+
+        if (jakeCount > 0) {
+          motorBaseSample = (idleSample + revSample) * (1 - jakeMix) + jakeSample * jakeMix;
+        } else {
+          motorBaseSample = idleSample + revSample;
         }
       }
 
@@ -524,6 +648,12 @@ export class DieselDspEngine {
         hasParkingBrake = true;
       }
 
+      let shiftingSample = 0;
+      if (shiftingCh.playing && shiftingCh.sampleCount > 0) {
+        shiftingSample = stepOneShotChannel(shiftingCh, shiftingInc) * shiftingCh.currentGain;
+        hasShifting = true;
+      }
+
       let hornSample = 0;
       if (hornCh.playing && hornCh.sampleCount > 0) {
         const activeLoop = hornCh.loopEnabled && this.hornActive;
@@ -545,13 +675,25 @@ export class DieselDspEngine {
         }
       }
 
-      const engineBus = (startSample + idleSample + revSample) * 0.8;
+      const engineBus = (startSample + motorBaseSample) * 0.8;
       const hornBus = hornSample * 0.8;
       const knockBus = knockSample * 0.2;
-      const eventBus = wastegateSample * 0.5 + (airBrakeSample + parkingBrakeSample) * 0.65;
+      let filteredMotorPath = engineBus + knockBus;
+
+      if (lpfEnabled) {
+        lpfStage1 += lpfAlpha * (filteredMotorPath - lpfStage1);
+        lpfStage2 += lpfAlpha * (lpfStage1 - lpfStage2);
+        filteredMotorPath = lpfStage2;
+      } else {
+        lpfStage1 = filteredMotorPath;
+        lpfStage2 = filteredMotorPath;
+      }
+
+      const eventBus =
+        wastegateSample * 0.5 + (airBrakeSample + parkingBrakeSample + shiftingSample) * 0.65;
 
       const preClip =
-        ((engineBus + hornBus + knockBus + eventBus) * masterGain * clipDrive) / 128.0;
+        ((filteredMotorPath + hornBus + eventBus) * masterGain * clipDrive) / 128.0;
       const absPre = preClip < 0 ? -preClip : preClip;
       if (absPre > peakAbs) {
         peakAbs = absPre;
@@ -560,7 +702,11 @@ export class DieselDspEngine {
         clipCount++;
       }
 
-      const outSample = useSoftClip ? softClipSample(preClip) : hardClipSample(preClip);
+      const clippedSample = useSoftClip ? softClipSample(preClip) : hardClipSample(preClip);
+      const outSample = quantizeSample(clippedSample, bitDepth);
+      const qErr = outSample - clippedSample;
+      sumQuantErrSq += qErr * qErr;
+
       const absOut = outSample < 0 ? -outSample : outSample;
       if (absOut > postClipPeakAbs) {
         postClipPeakAbs = absOut;
@@ -572,10 +718,17 @@ export class DieselDspEngine {
     this.currentPlaybackRate = playbackRate;
     this.currentMasterGain = masterGain;
     this.currentClipDrive = clipDrive;
+    this.currentJakeMix = jakeMix;
+    this.currentLpfAlpha = lpfAlpha;
+    this.lpfStage1 = lpfStage1;
+    this.lpfStage2 = lpfStage2;
+
     idleCh.currentGain = idleGain;
     revCh.currentGain = revGain;
+    jakeCh.currentGain = jakeGain;
     idleCh.phase = idlePhase;
     revCh.phase = revPhase;
+    jakeCh.phase = jakePhase;
 
     this.activeSounds.start = hasStart;
     this.activeSounds.idle = hasIdle;
@@ -584,10 +737,15 @@ export class DieselDspEngine {
     this.activeSounds.wastegate = hasWastegate;
     this.activeSounds.airBrake = hasAirBrake;
     this.activeSounds.parkingBrake = hasParkingBrake;
+    this.activeSounds.shifting = hasShifting;
+    this.activeSounds.jakeBrake = hasJakeBrake;
     this.activeSounds.horn = hasHorn;
 
     this.lastBlockStats.peakAbs = peakAbs;
     this.lastBlockStats.postClipPeakAbs = postClipPeakAbs;
+    this.lastBlockStats.quantErrorRms = frameCount > 0 ? Math.sqrt(sumQuantErrSq / frameCount) : 0;
+    this.lastBlockStats.lpfCutoffHz = this.lpfCutoffHz;
+    this.lastBlockStats.bitDepth = bitDepth;
     this.lastBlockStats.clipped = clipCount > 0;
     this.lastBlockStats.clipCount = clipCount;
     this.lastBlockStats.knockTriggersInBlock = knockTriggersInBlock;
