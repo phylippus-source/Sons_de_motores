@@ -1,5 +1,5 @@
 /**
- * Física do Motor Diesel (Clean-Room espelhando mapThrottle, curves.h e engineMassSimulation).
+ * Física do Motor Diesel (Clean-Room espelhando mapThrottle, curves.h, engineMassSimulation e máquina de estados).
  * Zero dependências de DOM ou Web Audio API para portabilidade 1:1 em C++ no ESP32.
  */
 
@@ -7,6 +7,26 @@ export const MIN_RPM_UNITS = 0;
 export const MAX_RPM_UNITS = 500;
 export const REFERENCE_TICK_SECONDS = 0.002;
 export const THROTTLE_FADER_TICK_SECONDS = 0.0005;
+
+export const ENGINE_STATE = Object.freeze({
+  OFF: 'OFF',
+  STARTING: 'STARTING',
+  RUNNING: 'RUNNING',
+  STOPPING: 'STOPPING',
+  PARKING_BRAKE: 'PARKING_BRAKE'
+});
+
+export const KNOCK_CYLINDER_MODES = Object.freeze([
+  'V8',
+  'V8_468',
+  'R6',
+  'R6_2',
+  'V2',
+  'FLAT'
+]);
+
+const VALID_ENGINE_STATES = new Set(Object.values(ENGINE_STATE));
+const VALID_KNOCK_MODES = new Set(KNOCK_CYLINDER_MODES);
 
 export const CURVE_LINEAR_HEAVY_TRUCK = Object.freeze([
   [0, 0],
@@ -37,7 +57,24 @@ export const DEFAULT_ENGINE_CONFIG = Object.freeze({
   idleEndPoint: 500,
   idleVolumeProportionPercentage: 100,
   masterVolumePercentage: 80,
-  idleDisplayRpm: 600
+  idleDisplayRpm: 600,
+
+  startVolumePercentage: 140,
+  dieselKnockVolumePercentage: 400,
+  dieselKnockIdleVolumePercentage: 0,
+  dieselKnockStartPoint: 10,
+  dieselKnockInterval: 8,
+  dieselKnockAdaptiveVolumePercentage: 30,
+  knockCylinderMode: 'V8',
+  wastegateVolumePercentage: 250,
+  wastegateIdleVolumePercentage: 1,
+  wastegateDropThreshold: 70,
+  wastegateCooldownSeconds: 1.0,
+  brakeVolumePercentage: 150,
+  parkingBrakeVolumePercentage: 150,
+  hornVolumePercentage: 120,
+  clipMode: 'hard',
+  clipDrive: 1.0
 });
 
 export function clamp(value, min, max) {
@@ -127,16 +164,48 @@ export function computeIdleRevMixWeights(
 }
 
 export class EnginePhysics {
-  constructor(config = {}) {
+  constructor(config = {}, options = {}) {
     this.config = { ...DEFAULT_ENGINE_CONFIG };
-    this.engineRunning = true;
+    const initialState = options?.initialState ?? ENGINE_STATE.RUNNING;
+    this.engineState = VALID_ENGINE_STATES.has(initialState)
+      ? initialState
+      : ENGINE_STATE.RUNNING;
+
     this.throttlePercent = 0;
     this.currentThrottle = 0;
     this.currentThrottleFaded = 0;
     this.targetRpm = 0;
     this.currentRpm = 0;
     this.engineLoad = 0;
+
+    this.startDurationSeconds = 1.22;
+    this.parkingBrakeDurationSeconds = 1.5;
+    this.stoppingDurationSeconds = 1.8;
+    this.startElapsedSeconds = 0;
+    this.stoppingElapsedSeconds = 0;
+    this.stoppingStartPlaybackRate = 1.0;
+    this.stoppingStartIdleGain = 0.4;
+    this.parkingBrakeElapsedSeconds = 0;
+
+    this.startSeq = 0;
+    this.wastegateSeq = 0;
+    this.airBrakeSeq = 0;
+    this.parkingBrakeSeq = 0;
+    this.hornActive = false;
+
+    this.wastegateCooldownRemaining = 0;
+    this.recentThrottlePeak = 0;
+    this.wastegateLatchedFactor = 1.0;
+
     this.updateConfig(config);
+  }
+
+  get engineRunning() {
+    return this.engineState === ENGINE_STATE.RUNNING;
+  }
+
+  set engineRunning(running) {
+    this.setEngineRunning(running);
   }
 
   updateConfig(partial = {}) {
@@ -181,7 +250,11 @@ export class EnginePhysics {
       }
     }
     if (Number.isFinite(partial.idleVolumeProportionPercentage)) {
-      this.config.idleVolumeProportionPercentage = clamp(partial.idleVolumeProportionPercentage, 0, 100);
+      this.config.idleVolumeProportionPercentage = clamp(
+        partial.idleVolumeProportionPercentage,
+        0,
+        100
+      );
     }
     if (Number.isFinite(partial.masterVolumePercentage)) {
       this.config.masterVolumePercentage = clamp(partial.masterVolumePercentage, 0, 200);
@@ -190,7 +263,81 @@ export class EnginePhysics {
       this.config.idleDisplayRpm = clamp(partial.idleDisplayRpm, 200, 3000);
     }
 
+    if (Number.isFinite(partial.startVolumePercentage)) {
+      this.config.startVolumePercentage = clamp(partial.startVolumePercentage, 0, 300);
+    }
+    if (Number.isFinite(partial.dieselKnockVolumePercentage)) {
+      this.config.dieselKnockVolumePercentage = clamp(partial.dieselKnockVolumePercentage, 0, 800);
+    }
+    if (Number.isFinite(partial.dieselKnockIdleVolumePercentage)) {
+      this.config.dieselKnockIdleVolumePercentage = clamp(
+        partial.dieselKnockIdleVolumePercentage,
+        0,
+        100
+      );
+    }
+    if (Number.isFinite(partial.dieselKnockStartPoint)) {
+      this.config.dieselKnockStartPoint = clamp(partial.dieselKnockStartPoint, 0, 450);
+    }
+    if (Number.isFinite(partial.dieselKnockInterval)) {
+      this.config.dieselKnockInterval = Math.round(clamp(partial.dieselKnockInterval, 1, 20));
+    }
+    if (Number.isFinite(partial.dieselKnockAdaptiveVolumePercentage)) {
+      this.config.dieselKnockAdaptiveVolumePercentage = clamp(
+        partial.dieselKnockAdaptiveVolumePercentage,
+        0,
+        100
+      );
+    }
+    if (typeof partial.knockCylinderMode === 'string' && VALID_KNOCK_MODES.has(partial.knockCylinderMode)) {
+      this.config.knockCylinderMode = partial.knockCylinderMode;
+    }
+    if (Number.isFinite(partial.wastegateVolumePercentage)) {
+      this.config.wastegateVolumePercentage = clamp(partial.wastegateVolumePercentage, 0, 350);
+    }
+    if (Number.isFinite(partial.wastegateIdleVolumePercentage)) {
+      this.config.wastegateIdleVolumePercentage = clamp(
+        partial.wastegateIdleVolumePercentage,
+        0,
+        100
+      );
+    }
+    if (Number.isFinite(partial.wastegateDropThreshold)) {
+      this.config.wastegateDropThreshold = clamp(partial.wastegateDropThreshold, 10, 400);
+    }
+    if (Number.isFinite(partial.wastegateCooldownSeconds)) {
+      this.config.wastegateCooldownSeconds = clamp(partial.wastegateCooldownSeconds, 0.1, 5.0);
+    }
+    if (Number.isFinite(partial.brakeVolumePercentage)) {
+      this.config.brakeVolumePercentage = clamp(partial.brakeVolumePercentage, 0, 300);
+    }
+    if (Number.isFinite(partial.parkingBrakeVolumePercentage)) {
+      this.config.parkingBrakeVolumePercentage = clamp(
+        partial.parkingBrakeVolumePercentage,
+        0,
+        300
+      );
+    }
+    if (Number.isFinite(partial.hornVolumePercentage)) {
+      this.config.hornVolumePercentage = clamp(partial.hornVolumePercentage, 0, 300);
+    }
+    if (partial.clipMode === 'hard' || partial.clipMode === 'soft') {
+      this.config.clipMode = partial.clipMode;
+    }
+    if (Number.isFinite(partial.clipDrive)) {
+      this.config.clipDrive = clamp(partial.clipDrive, 0.5, 4.0);
+    }
+
     return { ...this.config };
+  }
+
+  setEventDurations({ startSeconds, parkingBrakeSeconds } = {}) {
+    if (Number.isFinite(startSeconds) && startSeconds > 0) {
+      this.startDurationSeconds = clamp(startSeconds, 0.05, 15);
+    }
+    if (Number.isFinite(parkingBrakeSeconds) && parkingBrakeSeconds > 0) {
+      this.parkingBrakeDurationSeconds = clamp(parkingBrakeSeconds, 0.05, 15);
+    }
   }
 
   setThrottlePercent(percent) {
@@ -200,7 +347,83 @@ export class EnginePhysics {
   }
 
   setEngineRunning(running) {
-    this.engineRunning = Boolean(running);
+    if (Boolean(running)) {
+      this.engineState = ENGINE_STATE.RUNNING;
+      this.recentThrottlePeak = this.currentThrottle;
+    } else {
+      this.engineState = ENGINE_STATE.OFF;
+    }
+    this.startElapsedSeconds = 0;
+    this.stoppingElapsedSeconds = 0;
+    this.parkingBrakeElapsedSeconds = 0;
+  }
+
+  requestStart() {
+    if (
+      this.engineState === ENGINE_STATE.OFF ||
+      this.engineState === ENGINE_STATE.PARKING_BRAKE ||
+      this.engineState === ENGINE_STATE.STOPPING
+    ) {
+      this.engineState = ENGINE_STATE.STARTING;
+      this.startElapsedSeconds = 0;
+      this.currentRpm = 0;
+      this.targetRpm = 0;
+      this.currentThrottleFaded = 0;
+      this.engineLoad = 0;
+      this.startSeq++;
+    }
+  }
+
+  requestStop() {
+    if (
+      this.engineState === ENGINE_STATE.RUNNING ||
+      this.engineState === ENGINE_STATE.STARTING
+    ) {
+      const currentState = this.getState();
+      const baseIdleGain =
+        (this.config.engineIdleVolumePercentage / 100) *
+        (this.config.idleVolumePercentage / 100);
+      this.stoppingStartPlaybackRate = computePlaybackRate(
+        this.currentRpm,
+        this.config.maxRpmPercentage
+      );
+      this.stoppingStartIdleGain = Math.max(
+        baseIdleGain,
+        currentState.idleGain + currentState.revGain
+      );
+      this.engineState = ENGINE_STATE.STOPPING;
+      this.stoppingElapsedSeconds = 0;
+      this.wastegateCooldownRemaining = 0;
+    }
+  }
+
+  toggleIgnition() {
+    if (
+      this.engineState === ENGINE_STATE.OFF ||
+      this.engineState === ENGINE_STATE.PARKING_BRAKE ||
+      this.engineState === ENGINE_STATE.STOPPING
+    ) {
+      this.requestStart();
+    } else {
+      this.requestStop();
+    }
+  }
+
+  triggerWastegate() {
+    this.wastegateLatchedFactor = 1.0;
+    this.wastegateSeq++;
+  }
+
+  triggerAirBrake() {
+    this.airBrakeSeq++;
+  }
+
+  triggerParkingBrake() {
+    this.parkingBrakeSeq++;
+  }
+
+  setHornActive(active) {
+    this.hornActive = Boolean(active);
   }
 
   reset() {
@@ -210,25 +433,83 @@ export class EnginePhysics {
     this.targetRpm = 0;
     this.currentRpm = 0;
     this.engineLoad = 0;
+    this.recentThrottlePeak = 0;
+    this.wastegateCooldownRemaining = 0;
+    this.hornActive = false;
   }
 
   step(dtSeconds) {
     const dt = Number.isFinite(dtSeconds) ? clamp(dtSeconds, 0, 0.05) : 0;
-
-    this.targetRpm = this.engineRunning
-      ? reMap(CURVE_LINEAR_HEAVY_TRUCK, this.currentThrottle)
-      : 0;
-
-    const faderTarget = this.engineRunning ? this.currentThrottle : 0;
     const faderStep = 2 * (dt / THROTTLE_FADER_TICK_SECONDS);
-    if (this.currentThrottleFaded < faderTarget) {
-      this.currentThrottleFaded = Math.min(faderTarget, this.currentThrottleFaded + faderStep);
-    } else if (this.currentThrottleFaded > faderTarget) {
-      this.currentThrottleFaded = Math.max(faderTarget, this.currentThrottleFaded - faderStep);
+    const tickScale = dt / REFERENCE_TICK_SECONDS;
+
+    if (this.engineState === ENGINE_STATE.STARTING) {
+      this.startElapsedSeconds += dt;
+      this.targetRpm = 0;
+      this.currentRpm = 0;
+      this.currentThrottleFaded = 0;
+      this.engineLoad = 0;
+      if (this.startElapsedSeconds >= this.startDurationSeconds) {
+        this.engineState = ENGINE_STATE.RUNNING;
+        this.airBrakeSeq++;
+        this.recentThrottlePeak = this.currentThrottle;
+      }
+      return this.getState();
     }
 
-    const tickScale = dt / REFERENCE_TICK_SECONDS;
-    if (this.engineRunning && this.targetRpm > this.currentRpm) {
+    if (this.engineState === ENGINE_STATE.STOPPING) {
+      this.targetRpm = 0;
+      this.currentThrottleFaded = Math.max(0, this.currentThrottleFaded - faderStep);
+      this.currentRpm = Math.max(0, this.currentRpm - this.config.dec * tickScale);
+      this.engineLoad = 0;
+
+      this.stoppingElapsedSeconds += dt;
+      if (this.stoppingElapsedSeconds >= this.stoppingDurationSeconds) {
+        this.engineState = ENGINE_STATE.PARKING_BRAKE;
+        this.parkingBrakeElapsedSeconds = 0;
+        this.parkingBrakeSeq++;
+        this.currentRpm = 0;
+        this.targetRpm = 0;
+      }
+      return this.getState();
+    }
+
+    if (this.engineState === ENGINE_STATE.PARKING_BRAKE) {
+      this.parkingBrakeElapsedSeconds += dt;
+      this.targetRpm = 0;
+      this.currentRpm = 0;
+      this.currentThrottleFaded = 0;
+      this.engineLoad = 0;
+      if (this.parkingBrakeElapsedSeconds >= this.parkingBrakeDurationSeconds) {
+        this.engineState = ENGINE_STATE.OFF;
+      }
+      return this.getState();
+    }
+
+    if (this.engineState === ENGINE_STATE.OFF) {
+      this.targetRpm = 0;
+      this.currentThrottleFaded = Math.max(0, this.currentThrottleFaded - faderStep);
+      this.currentRpm = Math.max(0, this.currentRpm - this.config.dec * tickScale);
+      this.engineLoad = 0;
+      return this.getState();
+    }
+
+    // ENGINE_STATE.RUNNING
+    this.targetRpm = reMap(CURVE_LINEAR_HEAVY_TRUCK, this.currentThrottle);
+
+    if (this.currentThrottleFaded < this.currentThrottle) {
+      this.currentThrottleFaded = Math.min(
+        this.currentThrottle,
+        this.currentThrottleFaded + faderStep
+      );
+    } else if (this.currentThrottleFaded > this.currentThrottle) {
+      this.currentThrottleFaded = Math.max(
+        this.currentThrottle,
+        this.currentThrottleFaded - faderStep
+      );
+    }
+
+    if (this.targetRpm > this.currentRpm) {
       this.currentRpm = Math.min(
         this.targetRpm,
         this.currentRpm + this.config.acc * tickScale,
@@ -243,32 +524,52 @@ export class EnginePhysics {
     }
 
     this.engineLoad = clamp(this.currentThrottle - this.currentRpm, 0, 180);
+
+    // Wastegate automático em queda brusca de acelerador (src.ino linha 3998)
+    if (this.wastegateCooldownRemaining > 0) {
+      this.wastegateCooldownRemaining = Math.max(0, this.wastegateCooldownRemaining - dt);
+    }
+    this.recentThrottlePeak = Math.max(
+      this.currentThrottle,
+      this.recentThrottlePeak - dt * 65
+    );
+    if (
+      this.currentRpm > 80 &&
+      this.recentThrottlePeak - this.currentThrottle > this.config.wastegateDropThreshold &&
+      this.wastegateCooldownRemaining <= 0
+    ) {
+      this.wastegateLatchedFactor = clamp(
+        linearMap(
+          this.currentRpm,
+          0,
+          MAX_RPM_UNITS,
+          Math.max(30, this.config.wastegateIdleVolumePercentage),
+          100
+        ) / 100,
+        0.3,
+        1.0
+      );
+      this.wastegateSeq++;
+      this.wastegateCooldownRemaining = this.config.wastegateCooldownSeconds;
+      this.recentThrottlePeak = this.currentThrottle;
+    }
+
     return this.getState();
   }
 
   getState() {
-    const playbackRate = computePlaybackRate(this.currentRpm, this.config.maxRpmPercentage);
-    const displayRpm = this.config.idleDisplayRpm * playbackRate;
+    const isRunning = this.engineState === ENGINE_STATE.RUNNING;
+    const isStopping = this.engineState === ENGINE_STATE.STOPPING;
+    const isActiveEngine = isRunning || isStopping;
 
-    const throttleDependentIdlePct = this.engineRunning
-      ? linearMap(
-          this.currentThrottleFaded,
-          0,
-          MAX_RPM_UNITS,
-          this.config.engineIdleVolumePercentage,
-          this.config.fullThrottleVolumePercentage
-        )
+    const stopProgress = isStopping
+      ? clamp(this.stoppingElapsedSeconds / this.stoppingDurationSeconds, 0, 1)
       : 0;
+    const playbackRate = isStopping
+      ? 0.22 + (this.stoppingStartPlaybackRate - 0.22) * Math.pow(1 - stopProgress, 1.35)
+      : computePlaybackRate(this.currentRpm, this.config.maxRpmPercentage);
 
-    const throttleDependentRevPct = this.engineRunning
-      ? linearMap(
-          this.currentThrottleFaded,
-          0,
-          MAX_RPM_UNITS,
-          this.config.engineRevVolumePercentage,
-          this.config.fullThrottleVolumePercentage
-        )
-      : 0;
+    const displayRpm = isActiveEngine ? this.config.idleDisplayRpm * playbackRate : 0;
 
     const { idleMixWeight, revMixWeight } = computeIdleRevMixWeights(
       this.currentRpm,
@@ -277,18 +578,68 @@ export class EnginePhysics {
       this.config.idleVolumeProportionPercentage
     );
 
-    const idleGain =
-      (throttleDependentIdlePct / 100) *
-      (this.config.idleVolumePercentage / 100) *
-      idleMixWeight;
-    const revGain =
-      (throttleDependentRevPct / 100) *
-      (this.config.revVolumePercentage / 100) *
-      revMixWeight;
+    let idleGain = 0;
+    let revGain = 0;
+
+    if (isRunning) {
+      const throttleDependentIdlePct = linearMap(
+        this.currentThrottleFaded,
+        0,
+        MAX_RPM_UNITS,
+        this.config.engineIdleVolumePercentage,
+        this.config.fullThrottleVolumePercentage
+      );
+      const throttleDependentRevPct = linearMap(
+        this.currentThrottleFaded,
+        0,
+        MAX_RPM_UNITS,
+        this.config.engineRevVolumePercentage,
+        this.config.fullThrottleVolumePercentage
+      );
+      idleGain =
+        (throttleDependentIdlePct / 100) *
+        (this.config.idleVolumePercentage / 100) *
+        idleMixWeight;
+      revGain =
+        (throttleDependentRevPct / 100) *
+        (this.config.revVolumePercentage / 100) *
+        revMixWeight;
+    } else if (isStopping) {
+      idleGain = this.stoppingStartIdleGain * Math.pow(1 - stopProgress, 1.4);
+    }
+
+    const startGain =
+      (this.config.engineIdleVolumePercentage / 100) *
+      (this.config.startVolumePercentage / 100);
+
+    let knockGain = 0;
+    if (isRunning) {
+      const throttleDependentKnockPct =
+        this.currentThrottleFaded > this.config.dieselKnockStartPoint
+          ? linearMap(
+              this.currentThrottleFaded,
+              this.config.dieselKnockStartPoint,
+              MAX_RPM_UNITS,
+              this.config.dieselKnockIdleVolumePercentage,
+              100
+            )
+          : this.config.dieselKnockIdleVolumePercentage;
+      knockGain =
+        (this.config.dieselKnockVolumePercentage / 100) *
+        (clamp(throttleDependentKnockPct, 0, 100) / 100);
+    }
+
+    const wastegateGain =
+      (this.config.wastegateVolumePercentage / 100) * this.wastegateLatchedFactor;
+
+    const airBrakeGain = this.config.brakeVolumePercentage / 100;
+    const parkingBrakeGain = this.config.parkingBrakeVolumePercentage / 100;
+    const hornGain = this.config.hornVolumePercentage / 100;
     const masterGain = this.config.masterVolumePercentage / 100;
 
     return {
-      engineRunning: this.engineRunning,
+      engineState: this.engineState,
+      engineRunning: isRunning,
       throttlePercent: this.throttlePercent,
       currentThrottle: this.currentThrottle,
       currentThrottleFaded: this.currentThrottleFaded,
@@ -301,7 +652,23 @@ export class EnginePhysics {
       revMixWeight,
       idleGain,
       revGain,
-      masterGain
+      startGain,
+      knockGain,
+      wastegateGain,
+      airBrakeGain,
+      parkingBrakeGain,
+      hornGain,
+      masterGain,
+      startSeq: this.startSeq,
+      wastegateSeq: this.wastegateSeq,
+      airBrakeSeq: this.airBrakeSeq,
+      parkingBrakeSeq: this.parkingBrakeSeq,
+      hornActive: this.hornActive,
+      knockInterval: this.config.dieselKnockInterval,
+      knockCylinderMode: this.config.knockCylinderMode,
+      knockAdaptiveFactor: this.config.dieselKnockAdaptiveVolumePercentage / 100,
+      clipMode: this.config.clipMode,
+      clipDrive: this.config.clipDrive
     };
   }
 }

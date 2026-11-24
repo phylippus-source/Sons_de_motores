@@ -1,11 +1,14 @@
 /**
- * Leitor Clean-Room de arquivos de som .h do Rc_Engine_Sound_ESP32 e gerador de ondas sintéticas.
+ * Leitor Clean-Room de arquivos de som .h do Rc_Engine_Sound_ESP32 e geradores de ondas sintéticas.
  * Zero dependências de DOM ou Web Audio API para fácil validação e porte.
  */
 
 const SAMPLE_RATE_REGEX = /const\s+(?:unsigned\s+int|uint\d+_t|int)\s+((?:[a-zA-Z_]\w*)?sampleRate)\s*=\s*(\d+)/i;
 const SAMPLE_COUNT_REGEX = /const\s+(?:unsigned\s+int|uint\d+_t|int)\s+((?:[a-zA-Z_]\w*)?sampleCount)\s*=\s*(\d+)/i;
 const SAMPLES_ARRAY_REGEX = /const\s+(?:signed\s+char|int8_t)\s+((?:[a-zA-Z_]\w*)?samples)\s*\[\s*\d*\s*\]\s*(?:PROGMEM\s*)?=\s*\{([\s\S]*?)\}\s*;/i;
+const LOOP_DEFINE_REGEX = /#\s*define\s+(?:HORN_LOOP|SIREN_LOOP|REVERSING_LOOP)\b/i;
+const LOOP_BEGIN_REGEX = /const\s+(?:unsigned\s+int|uint\d+_t|int)\s+((?:[a-zA-Z_]\w*)?loopBegin)\s*=\s*(\d+)/i;
+const LOOP_END_REGEX = /const\s+(?:unsigned\s+int|uint\d+_t|int)\s+((?:[a-zA-Z_]\w*)?loopEnd)\s*=\s*(\d+)/i;
 const INTEGER_TOKEN_REGEX = /^-?\d+$/;
 
 /**
@@ -23,7 +26,8 @@ export function stripCComments(sourceText) {
 }
 
 /**
- * Faz o parse de um arquivo de som .h no formato `signed char[]` + `sampleRate` + `sampleCount`.
+ * Faz o parse de um arquivo de som .h no formato `signed char[]` + `sampleRate` + `sampleCount`
+ * e metadados opcionais de loop (`HORN_LOOP`, `*LoopBegin`, `*LoopEnd`).
  * @param {string} sourceText
  * @param {string} [fileName='unknown.h']
  */
@@ -92,6 +96,35 @@ export function parseSoundHeader(sourceText, fileName = 'unknown.h') {
     );
   }
 
+  const hasLoopDefine = LOOP_DEFINE_REGEX.test(cleanText);
+  const loopBeginMatch = cleanText.match(LOOP_BEGIN_REGEX);
+  const loopEndMatch = cleanText.match(LOOP_END_REGEX);
+
+  let loopEnabled = false;
+  let loopBegin = 0;
+  let loopEnd = 0;
+
+  if (loopBeginMatch && loopEndMatch) {
+    const rawBegin = Number.parseInt(loopBeginMatch[2], 10);
+    const rawEnd = Number.parseInt(loopEndMatch[2], 10);
+    if (
+      hasLoopDefine &&
+      Number.isFinite(rawBegin) &&
+      Number.isFinite(rawEnd) &&
+      rawBegin >= 0 &&
+      rawEnd > rawBegin &&
+      rawEnd < samples.length
+    ) {
+      loopEnabled = true;
+      loopBegin = rawBegin;
+      loopEnd = rawEnd;
+    } else if (hasLoopDefine) {
+      warnings.push(`Pontos de loop inválidos (${rawBegin}..${rawEnd}); loop desativado.`);
+    }
+  } else if (hasLoopDefine) {
+    warnings.push('Macro de loop definida, mas loopBegin/loopEnd ausentes; loop desativado.');
+  }
+
   return {
     name: fileName,
     symbolName,
@@ -100,22 +133,30 @@ export function parseSoundHeader(sourceText, fileName = 'unknown.h') {
     declaredSampleCount,
     durationMs: (samples.length / sampleRate) * 1000,
     samples,
+    loopEnabled,
+    loopBegin,
+    loopEnd,
     isSynthetic: false,
     warnings
   };
 }
 
-function buildPeriodicWave(sampleCount, sampleRate, name, symbolName, computeRawSample) {
-  const safeCount = Math.max(64, Math.trunc(sampleCount));
+function createPrng(initialSeed) {
+  let state = initialSeed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return (state / 0x100000000) * 2 - 1;
+  };
+}
+
+function finalizeWave(raw, sampleRate, name, symbolName, peakTarget = 96, loopMeta = null) {
+  const safeCount = raw.length;
   const safeRate = Math.max(1000, Math.trunc(sampleRate));
-  const raw = new Float64Array(safeCount);
   let maxAbs = 0;
   let sum = 0;
 
   for (let i = 0; i < safeCount; i++) {
-    const t = i / safeCount;
-    const value = computeRawSample(t);
-    raw[i] = value;
+    const value = raw[i];
     sum += value;
     const abs = Math.abs(value);
     if (abs > maxAbs) {
@@ -124,7 +165,7 @@ function buildPeriodicWave(sampleCount, sampleRate, name, symbolName, computeRaw
   }
 
   const dcOffset = sum / safeCount;
-  const scale = maxAbs > 0 ? 96 / maxAbs : 1;
+  const scale = maxAbs > 0 ? peakTarget / maxAbs : 1;
   const samples = new Int8Array(safeCount);
 
   for (let i = 0; i < safeCount; i++) {
@@ -132,17 +173,37 @@ function buildPeriodicWave(sampleCount, sampleRate, name, symbolName, computeRaw
     samples[i] = Math.max(-128, Math.min(127, centered));
   }
 
+  const loopEnabled = Boolean(
+    loopMeta &&
+      loopMeta.loopEnabled &&
+      loopMeta.loopBegin >= 0 &&
+      loopMeta.loopEnd > loopMeta.loopBegin &&
+      loopMeta.loopEnd < safeCount
+  );
+
   return {
     name,
     symbolName,
     sampleRate: safeRate,
-    sampleCount: samples.length,
-    declaredSampleCount: samples.length,
-    durationMs: (samples.length / safeRate) * 1000,
+    sampleCount: safeCount,
+    declaredSampleCount: safeCount,
+    durationMs: (safeCount / safeRate) * 1000,
     samples,
+    loopEnabled,
+    loopBegin: loopEnabled ? loopMeta.loopBegin : 0,
+    loopEnd: loopEnabled ? loopMeta.loopEnd : 0,
     isSynthetic: true,
     warnings: []
   };
+}
+
+function buildPeriodicWave(sampleCount, sampleRate, name, symbolName, computeRawSample) {
+  const safeCount = Math.max(64, Math.trunc(sampleCount));
+  const raw = new Float64Array(safeCount);
+  for (let i = 0; i < safeCount; i++) {
+    raw[i] = computeRawSample(i / safeCount);
+  }
+  return finalizeWave(raw, sampleRate, name, symbolName, 96);
 }
 
 /**
@@ -199,4 +260,189 @@ export function createSyntheticRevWave(sampleRate = 22050, sampleCount = 4410) {
       return richHarmonics * rumble;
     }
   );
+}
+
+/**
+ * Gera som sintético de partida (cranking + ignição diesel, ~0.95 s).
+ */
+export function createSyntheticStartWave(sampleRate = 22050) {
+  const safeRate = Math.max(1000, Math.trunc(sampleRate));
+  const count = Math.round(safeRate * 0.95);
+  const raw = new Float64Array(count);
+  const rand = createPrng(0x51a7001);
+  const twoPi = Math.PI * 2;
+  let phase = 0;
+
+  for (let i = 0; i < count; i++) {
+    const t = i / safeRate;
+    const progress = i / count;
+    const crankMod =
+      progress < 0.72
+        ? 0.45 + 0.55 * Math.pow(Math.max(0, Math.sin(twoPi * 5.2 * t)), 2)
+        : 1.0 - (progress - 0.72) * 1.4;
+    const freq =
+      progress < 0.72 ? 68 + 18 * Math.sin(twoPi * 5.2 * t) : 45 + (1 - progress) * 90;
+    phase += (twoPi * freq) / safeRate;
+
+    const starterWhine = progress < 0.72 ? 0.3 * Math.sin(twoPi * 360 * t) : 0;
+    const body = Math.sin(phase) + 0.5 * Math.sin(2 * phase) + 0.25 * Math.sin(3 * phase);
+    const fadeIn = Math.min(1, i / (safeRate * 0.03));
+    const fadeOut = Math.min(1, (count - 1 - i) / (safeRate * 0.08));
+    raw[i] = (body * crankMod + starterWhine + 0.15 * rand() * crankMod) * fadeIn * fadeOut;
+  }
+
+  return finalizeWave(raw, safeRate, 'synthetic_start (fallback)', 'startSamples', 100);
+}
+
+/**
+ * Gera transiente sintético de combustão Diesel Knock (~8 ms, taxa fixa).
+ */
+export function createSyntheticKnockWave(sampleRate = 22050) {
+  const safeRate = Math.max(1000, Math.trunc(sampleRate));
+  const count = Math.max(64, Math.round(safeRate * 0.008));
+  const raw = new Float64Array(count);
+  const rand = createPrng(0x4b4e4f43);
+  const twoPi = Math.PI * 2;
+
+  for (let i = 0; i < count; i++) {
+    const t = i / safeRate;
+    const env = Math.exp(-t * 420) * Math.min(1, i / 4);
+    const metallic = Math.sin(twoPi * 680 * t) + 0.65 * Math.sin(twoPi * 1240 * t);
+    const punch = 1.2 * Math.sin(twoPi * 190 * t);
+    raw[i] = (punch + 0.7 * metallic + 0.35 * rand()) * env;
+  }
+
+  return finalizeWave(raw, safeRate, 'synthetic_knock (fallback)', 'knockSamples', 112);
+}
+
+/**
+ * Gera espirro sintético de Wastegate / blowoff com flutter (~0.45 s).
+ */
+export function createSyntheticWastegateWave(sampleRate = 22050) {
+  const safeRate = Math.max(1000, Math.trunc(sampleRate));
+  const count = Math.round(safeRate * 0.45);
+  const raw = new Float64Array(count);
+  const rand = createPrng(0x77617374);
+  const twoPi = Math.PI * 2;
+  let lp = 0;
+  let hp = 0;
+
+  for (let i = 0; i < count; i++) {
+    const t = i / safeRate;
+    const noise = rand();
+    lp += 0.35 * (noise - lp);
+    hp += 0.08 * (lp - hp);
+    const band = lp - hp;
+    const flutter = 0.55 + 0.45 * Math.sin(twoPi * 18 * t);
+    const env = Math.exp(-t * 6.5) * Math.min(1, i / (safeRate * 0.015));
+    raw[i] = (band * 1.4 + 0.18 * Math.sin(twoPi * (1400 - t * 900) * t)) * flutter * env;
+  }
+
+  return finalizeWave(raw, safeRate, 'synthetic_wastegate (fallback)', 'wastegateSamples', 100);
+}
+
+/**
+ * Gera descarga pneumática sintética de freio a ar (~0.35 s).
+ */
+export function createSyntheticAirBrakeWave(sampleRate = 22050) {
+  const safeRate = Math.max(1000, Math.trunc(sampleRate));
+  const count = Math.round(safeRate * 0.35);
+  const raw = new Float64Array(count);
+  const rand = createPrng(0x41495242);
+  let lp = 0;
+
+  for (let i = 0; i < count; i++) {
+    const t = i / safeRate;
+    const noise = rand();
+    lp += 0.18 * (noise - lp);
+    const hiss = noise - lp;
+    const env = Math.exp(-t * 9.5) * Math.min(1, i / (safeRate * 0.008));
+    raw[i] = hiss * env;
+  }
+
+  return finalizeWave(raw, safeRate, 'synthetic_air_brake (fallback)', 'brakeSamples', 96);
+}
+
+/**
+ * Gera descarga sintética mais grave/longa de freio de estacionamento (~0.60 s).
+ */
+export function createSyntheticParkingBrakeWave(sampleRate = 22050) {
+  const safeRate = Math.max(1000, Math.trunc(sampleRate));
+  const count = Math.round(safeRate * 0.6);
+  const raw = new Float64Array(count);
+  const rand = createPrng(0x5041524b);
+  let lp = 0;
+
+  for (let i = 0; i < count; i++) {
+    const t = i / safeRate;
+    const noise = rand();
+    lp += 0.25 * (noise - lp);
+    const env = Math.exp(-t * 4.8) * Math.min(1, i / (safeRate * 0.02));
+    raw[i] = (lp * 0.8 + (noise - lp) * 0.6) * env;
+  }
+
+  return finalizeWave(
+    raw,
+    safeRate,
+    'synthetic_parking_brake (fallback)',
+    'parkingBrakeSamples',
+    96
+  );
+}
+
+/**
+ * Gera buzina pneumática bitonal sintética com pontos de loop contínuo (`HORN_LOOP`).
+ */
+export function createSyntheticHornWave(sampleRate = 22050) {
+  const safeRate = Math.max(1000, Math.trunc(sampleRate));
+  const loopPeriodSamples = Math.max(64, Math.round(safeRate / 50));
+  const attackSamples = loopPeriodSamples * 3;
+  const sustainLoops = 6;
+  const releaseSamples = loopPeriodSamples * 5;
+  const count = attackSamples + loopPeriodSamples * sustainLoops + releaseSamples;
+  const raw = new Float64Array(count);
+  const twoPi = Math.PI * 2;
+  const baseHz = safeRate / loopPeriodSamples;
+
+  for (let i = 0; i < count; i++) {
+    const t = i / safeRate;
+    const chord =
+      0.85 * Math.sin(twoPi * baseHz * 6 * t) +
+      0.75 * Math.sin(twoPi * baseHz * 7.5 * t) +
+      0.55 * Math.sin(twoPi * baseHz * 9 * t) +
+      0.35 * Math.sin(twoPi * baseHz * 12 * t) +
+      0.2 * Math.sin(twoPi * baseHz * 15 * t);
+
+    let env = 1.0;
+    if (i < attackSamples) {
+      env = i / attackSamples;
+    } else if (i >= count - releaseSamples) {
+      env = (count - 1 - i) / releaseSamples;
+    }
+    raw[i] = chord * env;
+  }
+
+  const loopBegin = attackSamples;
+  const loopEnd = attackSamples + loopPeriodSamples * 2;
+  return finalizeWave(raw, safeRate, 'synthetic_horn (fallback)', 'hornSamples', 100, {
+    loopEnabled: true,
+    loopBegin,
+    loopEnd
+  });
+}
+
+/**
+ * Cria o conjunto completo de fallbacks sintéticos da Fase 2.
+ */
+export function createSyntheticSoundPack(sampleRate = 22050) {
+  return {
+    idle: createSyntheticIdleWave(sampleRate),
+    rev: createSyntheticRevWave(sampleRate),
+    start: createSyntheticStartWave(sampleRate),
+    knock: createSyntheticKnockWave(sampleRate),
+    wastegate: createSyntheticWastegateWave(sampleRate),
+    airBrake: createSyntheticAirBrakeWave(sampleRate),
+    parkingBrake: createSyntheticParkingBrakeWave(sampleRate),
+    horn: createSyntheticHornWave(sampleRate)
+  };
 }

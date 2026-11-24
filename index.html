@@ -4,13 +4,17 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Bancada Clean-Room — Simulador de Som Diesel (PC → ESP32)</title>
-  <link rel="stylesheet" href="./styles.css" />
+  <link
+    rel="icon"
+    href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%230b0d14'/><path d='M4 18h5l3-9 5 14 4-9 3 4h4' fill='none' stroke='%2384ff33' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/></svg>"
+  />
+  <link rel="stylesheet" href="./styles.css?v=2.2" />
 </head>
 <body>
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
-        <span class="brand-badge">FASE 1 · MVP</span>
+        <span class="brand-badge">FASE 2.2 · EVENTOS &amp; DSP</span>
         <div>
           <h1>Simulador Clean-Room de Som Diesel</h1>
           <p class="subtitle">Bancada PC (AudioWorklet DDS) → Porte 1:1 para ESP32</p>
@@ -19,8 +23,9 @@
 
       <div class="topbar-actions">
         <div class="status-pill" id="dsp-status-pill">Áudio desligado | Bloco 128</div>
-        <button type="button" id="btn-toggle-engine" class="btn btn-engine is-on">
-          Motor: LIGADO <kbd>E</kbd>
+        <div class="state-pill" id="engine-state-pill">Estado: OFF</div>
+        <button type="button" id="btn-toggle-engine" class="btn btn-engine">
+          Dar Partida <kbd>E</kbd>
         </button>
         <button type="button" id="btn-toggle-audio" class="btn btn-primary">
           Ligar Áudio
@@ -36,11 +41,11 @@
     </div>
 
     <main class="dashboard-grid">
-      <!-- Bloco 1: Carregador de Headers .h -->
+      <!-- Painel 1: Carregador de Headers .h (8 canais) -->
       <section class="panel" aria-labelledby="title-headers">
         <div class="panel-header">
-          <h2 id="title-headers">1. Buffers de Áudio (<code>.h</code> Parser)</h2>
-          <span class="chip">signed char[] · 8-bit PCM</span>
+          <h2 id="title-headers">1. Buffers de Áudio (<code>.h</code> Parser · 8 Canais)</h2>
+          <span class="chip">signed char[] · HORN_LOOP</span>
         </div>
 
         <div class="preset-bar" role="group" aria-label="Presets de referência">
@@ -67,7 +72,7 @@
               <input id="file-idle" type="file" accept=".h,.hpp" class="sr-only" />
             </div>
             <p class="drop-hint">Arraste um arquivo <code>*idle.h</code> aqui</p>
-            <dl class="meta-grid" id="meta-idle">
+            <dl class="meta-grid">
               <div><dt>Arquivo</dt><dd id="idle-name">—</dd></div>
               <div><dt>Taxa</dt><dd id="idle-rate">—</dd></div>
               <div><dt>Amostras</dt><dd id="idle-count">—</dd></div>
@@ -83,7 +88,7 @@
               <input id="file-rev" type="file" accept=".h,.hpp" class="sr-only" />
             </div>
             <p class="drop-hint">Arraste um arquivo <code>*rev.h</code> aqui</p>
-            <dl class="meta-grid" id="meta-rev">
+            <dl class="meta-grid">
               <div><dt>Arquivo</dt><dd id="rev-name">—</dd></div>
               <div><dt>Taxa</dt><dd id="rev-rate">—</dd></div>
               <div><dt>Amostras</dt><dd id="rev-count">—</dd></div>
@@ -92,9 +97,71 @@
             <p id="rev-status" class="channel-status"></p>
           </div>
         </div>
+
+        <div class="mini-dropzone-grid">
+          <div class="mini-dropzone" id="dropzone-start" tabindex="0">
+            <div class="mini-top">
+              <strong>Start</strong>
+              <label class="btn btn-mini" for="file-start">.h</label>
+              <input id="file-start" type="file" accept=".h,.hpp" class="sr-only" />
+            </div>
+            <div id="start-meta" class="mini-meta">—</div>
+            <div id="start-status" class="mini-status"></div>
+          </div>
+
+          <div class="mini-dropzone" id="dropzone-knock" tabindex="0">
+            <div class="mini-top">
+              <strong>Diesel Knock</strong>
+              <label class="btn btn-mini" for="file-knock">.h</label>
+              <input id="file-knock" type="file" accept=".h,.hpp" class="sr-only" />
+            </div>
+            <div id="knock-meta" class="mini-meta">—</div>
+            <div id="knock-status" class="mini-status"></div>
+          </div>
+
+          <div class="mini-dropzone" id="dropzone-wastegate" tabindex="0">
+            <div class="mini-top">
+              <strong>Wastegate</strong>
+              <label class="btn btn-mini" for="file-wastegate">.h</label>
+              <input id="file-wastegate" type="file" accept=".h,.hpp" class="sr-only" />
+            </div>
+            <div id="wastegate-meta" class="mini-meta">—</div>
+            <div id="wastegate-status" class="mini-status"></div>
+          </div>
+
+          <div class="mini-dropzone" id="dropzone-airBrake" tabindex="0">
+            <div class="mini-top">
+              <strong>Air Brake</strong>
+              <label class="btn btn-mini" for="file-airBrake">.h</label>
+              <input id="file-airBrake" type="file" accept=".h,.hpp" class="sr-only" />
+            </div>
+            <div id="airBrake-meta" class="mini-meta">—</div>
+            <div id="airBrake-status" class="mini-status"></div>
+          </div>
+
+          <div class="mini-dropzone" id="dropzone-parkingBrake" tabindex="0">
+            <div class="mini-top">
+              <strong>Park Brake</strong>
+              <label class="btn btn-mini" for="file-parkingBrake">.h</label>
+              <input id="file-parkingBrake" type="file" accept=".h,.hpp" class="sr-only" />
+            </div>
+            <div id="parkingBrake-meta" class="mini-meta">—</div>
+            <div id="parkingBrake-status" class="mini-status"></div>
+          </div>
+
+          <div class="mini-dropzone" id="dropzone-horn" tabindex="0">
+            <div class="mini-top">
+              <strong>Horn <span id="horn-loop-badge" class="loop-badge hidden">LOOP</span></strong>
+              <label class="btn btn-mini" for="file-horn">.h</label>
+              <input id="file-horn" type="file" accept=".h,.hpp" class="sr-only" />
+            </div>
+            <div id="horn-meta" class="mini-meta">—</div>
+            <div id="horn-status" class="mini-status"></div>
+          </div>
+        </div>
       </section>
 
-      <!-- Bloco 2: Acelerador e Parâmetros da Física -->
+      <!-- Painel 2: Acelerador e Parâmetros da Física -->
       <section class="panel" aria-labelledby="title-physics">
         <div class="panel-header">
           <h2 id="title-physics">2. Acelerador &amp; Física do Motor</h2>
@@ -119,7 +186,7 @@
             <span><kbd>W</kbd> / <kbd>↑</kbd> Acelerar</span>
             <span><kbd>S</kbd> / <kbd>↓</kbd> Reduzir</span>
             <span><kbd>0</kbd> Marcha Lenta</span>
-            <span><kbd>E</kbd> Motor ON/OFF</span>
+            <span><kbd>E</kbd> Partida / Desligar</span>
           </div>
         </div>
 
@@ -190,19 +257,139 @@
         </div>
       </section>
 
-      <!-- Bloco 3: Telemetria + Osciloscópio -->
+      <!-- Painel 3: Eventos Discretos, Diesel Knock & Proteção de Pico -->
+      <section class="panel panel-wide" aria-labelledby="title-events">
+        <div class="panel-header">
+          <h2 id="title-events">3. Eventos Discretos, Diesel Knock &amp; Proteção de Pico</h2>
+          <span class="chip">Taxa Fixa + Padé tanh()</span>
+        </div>
+
+        <div class="phase2-grid">
+          <!-- Disparos Manuais -->
+          <div class="subcard">
+            <h3>Disparos Manuais &amp; Atalhos</h3>
+            <div class="event-buttons-grid">
+              <button type="button" id="btn-horn" class="btn btn-event">
+                Buzina (Segurar) <kbd>Espaço</kbd>
+              </button>
+              <button type="button" id="btn-air-brake" class="btn btn-event">
+                Freio a Ar <kbd>F</kbd>
+              </button>
+              <button type="button" id="btn-wastegate" class="btn btn-event">
+                Wastegate <kbd>G</kbd>
+              </button>
+              <button type="button" id="btn-parking-brake" class="btn btn-event">
+                Freio Estac. <kbd>P</kbd>
+              </button>
+            </div>
+            <p class="sub-note">
+              Wastegate também dispara automaticamente ao soltar o acelerador rápido (queda &gt; 70,
+              cooldown 1 s). Partida dispara Freio a Ar ao estabilizar; Desligamento aciona Freio de
+              Estacionamento ao apagar.
+            </p>
+          </div>
+
+          <!-- Diesel Knock -->
+          <div class="subcard">
+            <div class="subcard-head">
+              <h3>Diesel Knock (Sincronizado ao Idle)</h3>
+              <select id="select-knock-mode" class="select-input" aria-label="Perfil de cilindros">
+                <option value="V8">V8 (pulsos 4 e 8)</option>
+                <option value="V8_468">V8 468 (1, 5, 9, 13)</option>
+                <option value="R6">R6 (pulso 6)</option>
+                <option value="R6_2">R6_2 (pulsos 3 e 6)</option>
+                <option value="V2">V2 (pulsos 1 e 2)</option>
+                <option value="FLAT">Uniforme (FLAT)</option>
+              </select>
+            </div>
+
+            <div class="sliders-grid">
+              <div class="control-row">
+                <div class="control-head">
+                  <label for="slider-knock-vol">Knock Vol %</label>
+                  <span id="val-knock-vol" class="mono-value">400%</span>
+                </div>
+                <input id="slider-knock-vol" type="range" min="0" max="700" step="10" value="400" />
+              </div>
+
+              <div class="control-row">
+                <div class="control-head">
+                  <label for="slider-knock-interval">Knock Interval</label>
+                  <span id="val-knock-interval" class="mono-value">8</span>
+                </div>
+                <input id="slider-knock-interval" type="range" min="1" max="16" step="1" value="8" />
+              </div>
+
+              <div class="control-row">
+                <div class="control-head">
+                  <label for="slider-knock-adaptive">Adaptive Vol %</label>
+                  <span id="val-knock-adaptive" class="mono-value">30%</span>
+                </div>
+                <input id="slider-knock-adaptive" type="range" min="0" max="100" step="2" value="30" />
+              </div>
+
+              <div class="control-row">
+                <div class="control-head">
+                  <label for="slider-knock-start">Knock Start Pt</label>
+                  <span id="val-knock-start" class="mono-value">10</span>
+                </div>
+                <input id="slider-knock-start" type="range" min="0" max="300" step="5" value="10" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Proteção de Pico -->
+          <div class="subcard">
+            <h3>Proteção de Pico (Clipper)</h3>
+            <div class="clip-mode-switch" role="group" aria-label="Modo de clipping">
+              <button type="button" id="btn-clip-hard" class="btn btn-clip is-active">
+                HARD (constrain)
+              </button>
+              <button type="button" id="btn-clip-soft" class="btn btn-clip">
+                SOFT (Padé tanh)
+              </button>
+            </div>
+
+            <div class="control-row">
+              <div class="control-head">
+                <label for="slider-clip-drive">Drive / Teste Clip</label>
+                <span id="val-clip-drive" class="mono-value">1.00×</span>
+              </div>
+              <input id="slider-clip-drive" type="range" min="1.0" max="3.0" step="0.05" value="1.0" />
+            </div>
+
+            <p class="sub-note">
+              Suba <strong>Drive</strong> acima de 1.0× e alterne entre <strong>HARD</strong> (corte
+              plano em ±1.0) e <strong>SOFT</strong> (arredondamento suave Padé) no gráfico à direita.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Painel 4: Telemetria, Sons Ativos + Osciloscópio Comparativo -->
       <section class="panel panel-wide" aria-labelledby="title-scope">
         <div class="panel-header">
-          <h2 id="title-scope">3. Telemetria &amp; Osciloscópio em Tempo Real</h2>
+          <h2 id="title-scope">4. Telemetria, Sons Ativos &amp; Osciloscópio Comparativo</h2>
           <div class="scope-controls">
             <div class="clip-led" id="clip-indicator">
               <span class="led-dot" aria-hidden="true"></span>
-              <span>CLIPPING</span>
+              <span id="clip-indicator-label">CLIPPING</span>
             </div>
             <button type="button" id="btn-scope-hold" class="btn btn-small">
               Congelar (Hold)
             </button>
           </div>
+        </div>
+
+        <div class="active-sounds-strip" aria-label="Canais ativos">
+          <span class="sound-pill" data-sound="start">START</span>
+          <span class="sound-pill" data-sound="idle">IDLE</span>
+          <span class="sound-pill" data-sound="rev">REV</span>
+          <span class="sound-pill" data-sound="knock">KNOCK</span>
+          <span class="sound-pill" data-sound="wastegate">WASTEGATE</span>
+          <span class="sound-pill" data-sound="airBrake">AIR BRAKE</span>
+          <span class="sound-pill" data-sound="parkingBrake">PARK BRAKE</span>
+          <span class="sound-pill" data-sound="horn">HORN</span>
         </div>
 
         <div class="telemetry-strip">
@@ -220,15 +407,19 @@
           </div>
           <div class="metric-card">
             <span class="metric-label">RPM Eq.</span>
-            <strong id="tel-display-rpm" class="metric-value">600</strong>
+            <strong id="tel-display-rpm" class="metric-value">0</strong>
           </div>
           <div class="metric-card">
             <span class="metric-label">Carga</span>
             <strong id="tel-load" class="metric-value">0</strong>
           </div>
           <div class="metric-card">
-            <span class="metric-label">Pico de Saída</span>
-            <strong id="tel-peak" class="metric-value">0%</strong>
+            <span class="metric-label">Pico Pré → Saída</span>
+            <strong id="tel-peak" class="metric-value">0% → 0%</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">Amostras &gt; 1.0</span>
+            <strong id="tel-clip-count" class="metric-value">0</strong>
           </div>
         </div>
 
@@ -244,12 +435,12 @@
         </div>
 
         <div class="scope-frame">
-          <canvas id="oscilloscope-canvas" aria-label="Osciloscópio em tempo real"></canvas>
+          <canvas id="oscilloscope-canvas" aria-label="Osciloscópio e curva de transferência"></canvas>
         </div>
       </section>
     </main>
   </div>
 
-  <script type="module" src="./src/ui.js"></script>
+  <script type="module" src="./src/ui.js?v=2.2"></script>
 </body>
 </html>

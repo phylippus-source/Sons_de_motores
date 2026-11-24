@@ -1,8 +1,8 @@
-import { DieselDspEngine } from './dsp_engine.js';
+import { DieselDspEngine } from './dsp_engine.js?v=2.2';
 
 /**
  * Adaptador AudioWorkletProcessor do simulador Clean-Room.
- * Processa blocos fixos (espelho de DMA I2S) na thread de áudio dedicada.
+ * Processa blocos fixos (espelho de DMA I2S) na thread de áudio dedicada sem alocações.
  */
 class DieselWorkletProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -15,8 +15,21 @@ class DieselWorkletProcessor extends AudioWorkletProcessor {
     this.scopeWritePos = 0;
     this.blocksSinceScopeSend = 0;
     this.scopeSendIntervalBlocks = Math.max(4, Math.round(sampleRate / 128 / 30));
+
     this.accumulatedPeak = 0;
+    this.accumulatedPostPeak = 0;
     this.accumulatedClipped = false;
+    this.accumulatedClipCount = 0;
+    this.accumulatedActiveSounds = {
+      start: false,
+      idle: false,
+      rev: false,
+      knock: false,
+      wastegate: false,
+      airBrake: false,
+      parkingBrake: false,
+      horn: false
+    };
 
     this.port.onmessage = (event) => {
       this.handleMessage(event.data);
@@ -30,11 +43,11 @@ class DieselWorkletProcessor extends AudioWorkletProcessor {
 
     if (message.type === 'loadBuffer') {
       const samples = new Int8Array(message.samples);
-      if (message.channel === 'idle') {
-        this.engine.setIdleBuffer(samples, message.sampleRate);
-      } else if (message.channel === 'rev') {
-        this.engine.setRevBuffer(samples, message.sampleRate);
-      }
+      this.engine.setChannelBuffer(message.channel, samples, message.sampleRate, {
+        loopEnabled: Boolean(message.loopEnabled),
+        loopBegin: message.loopBegin,
+        loopEnd: message.loopEnd
+      });
       return;
     }
 
@@ -77,14 +90,27 @@ class DieselWorkletProcessor extends AudioWorkletProcessor {
       type: 'telemetry',
       waveform: snapshot,
       peakAbs: this.accumulatedPeak,
+      postClipPeakAbs: this.accumulatedPostPeak,
       clipped: this.accumulatedClipped,
+      clipCount: this.accumulatedClipCount,
+      activeSounds: this.accumulatedActiveSounds,
       sampleRate,
       blockSize
     });
 
     this.blocksSinceScopeSend = 0;
     this.accumulatedPeak = 0;
+    this.accumulatedPostPeak = 0;
     this.accumulatedClipped = false;
+    this.accumulatedClipCount = 0;
+    this.accumulatedActiveSounds.start = false;
+    this.accumulatedActiveSounds.idle = false;
+    this.accumulatedActiveSounds.rev = false;
+    this.accumulatedActiveSounds.knock = false;
+    this.accumulatedActiveSounds.wastegate = false;
+    this.accumulatedActiveSounds.airBrake = false;
+    this.accumulatedActiveSounds.parkingBrake = false;
+    this.accumulatedActiveSounds.horn = false;
   }
 
   process(_inputs, outputs) {
@@ -104,9 +130,24 @@ class DieselWorkletProcessor extends AudioWorkletProcessor {
     if (stats.peakAbs > this.accumulatedPeak) {
       this.accumulatedPeak = stats.peakAbs;
     }
+    if (stats.postClipPeakAbs > this.accumulatedPostPeak) {
+      this.accumulatedPostPeak = stats.postClipPeakAbs;
+    }
     if (stats.clipped) {
       this.accumulatedClipped = true;
     }
+    this.accumulatedClipCount += stats.clipCount;
+
+    const act = stats.activeSounds;
+    const acc = this.accumulatedActiveSounds;
+    if (act.start) acc.start = true;
+    if (act.idle) acc.idle = true;
+    if (act.rev) acc.rev = true;
+    if (act.knock) acc.knock = true;
+    if (act.wastegate) acc.wastegate = true;
+    if (act.airBrake) acc.airBrake = true;
+    if (act.parkingBrake) acc.parkingBrake = true;
+    if (act.horn) acc.horn = true;
 
     this.blocksSinceScopeSend++;
     if (this.blocksSinceScopeSend >= this.scopeSendIntervalBlocks) {
