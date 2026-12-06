@@ -23,6 +23,35 @@ const CHANNEL_NAMES = [
   'horn'
 ];
 
+const PRESET_COMMON_GASOLINE_CONFIG = {
+  dieselKnockAdaptiveVolumePercentage: 30,
+  wastegateVolumePercentage: 0,
+  brakeVolumePercentage: 0,
+  parkingBrakeVolumePercentage: 0,
+  jakeBrakeVolumePercentage: 0,
+  jakeBrakeMinRpm: 180,
+  hornVolumePercentage: 110
+};
+
+function gasolineFiles(idle, rev, start, knock, shifting = 'ClunkingGearShifting.h') {
+  return {
+    idle,
+    rev,
+    start,
+    knock,
+    wastegate: 'WastegateDummy.h',
+    airBrake: 'AirBrakeDummy.h',
+    parkingBrake: 'ParkingBrakeDummy.h',
+    shifting,
+    jakeBrake: 'JakeBrake.h',
+    horn: 'CarHorn.h'
+  };
+}
+
+function gasolineConfig(overrides) {
+  return { ...PRESET_COMMON_GASOLINE_CONFIG, ...overrides };
+}
+
 const PRESETS = {
   synthetic: {
     label: 'Fallback Sintético',
@@ -31,6 +60,9 @@ const PRESETS = {
       acc: 2,
       dec: 1,
       maxRpmPercentage: 290,
+      revSwitchPoint: 50,
+      idleEndPoint: 500,
+      idleVolumeProportionPercentage: 100,
       idleVolumePercentage: 80,
       revVolumePercentage: 80,
       startVolumePercentage: 140,
@@ -66,6 +98,9 @@ const PRESETS = {
       acc: 2,
       dec: 1,
       maxRpmPercentage: 290,
+      revSwitchPoint: 50,
+      idleEndPoint: 500,
+      idleVolumeProportionPercentage: 100,
       idleVolumePercentage: 80,
       revVolumePercentage: 80,
       startVolumePercentage: 140,
@@ -101,6 +136,9 @@ const PRESETS = {
       acc: 2,
       dec: 1,
       maxRpmPercentage: 350,
+      revSwitchPoint: 50,
+      idleEndPoint: 500,
+      idleVolumeProportionPercentage: 100,
       idleVolumePercentage: 70,
       revVolumePercentage: 100,
       startVolumePercentage: 180,
@@ -136,6 +174,9 @@ const PRESETS = {
       acc: 3,
       dec: 1,
       maxRpmPercentage: 350,
+      revSwitchPoint: 50,
+      idleEndPoint: 500,
+      idleVolumeProportionPercentage: 100,
       idleVolumePercentage: 70,
       revVolumePercentage: 150,
       startVolumePercentage: 180,
@@ -152,6 +193,279 @@ const PRESETS = {
       jakeBrakeMinRpm: 180,
       hornVolumePercentage: 200
     }
+  },
+  'chevy-ls3': {
+    label: 'Chevy LS3 6.2 V8 (NASCAR)',
+    files: gasolineFiles('62LS3Idle.h', '62LS3Rev2.h', '62LS3Start2.h', '62LS3Knock.h'),
+    config: gasolineConfig({
+      acc: 4,
+      dec: 2,
+      maxRpmPercentage: 340,
+      revSwitchPoint: 100,
+      idleEndPoint: 500,
+      idleVolumeProportionPercentage: 95,
+      idleVolumePercentage: 110,
+      revVolumePercentage: 150,
+      startVolumePercentage: 130,
+      dieselKnockVolumePercentage: 750,
+      dieselKnockInterval: 8,
+      dieselKnockStartPoint: 400,
+      knockCylinderMode: 'V8',
+      shiftingVolumePercentage: 90
+    })
+  },
+  'mustang-65': {
+    label: 'Mustang 1965 V8',
+    files: gasolineFiles(
+      '1965FordMustangV8idleLowpass.h',
+      '1965FordMustangV8revLowpass.h',
+      '1965FordMustangV8startShort.h',
+      '1965FordMustangV8knockLowpass.h'
+    ),
+    config: gasolineConfig({
+      acc: 3,
+      dec: 2,
+      maxRpmPercentage: 280,
+      revSwitchPoint: 10,
+      idleEndPoint: 500,
+      idleVolumeProportionPercentage: 90,
+      idleVolumePercentage: 80,
+      revVolumePercentage: 80,
+      startVolumePercentage: 90,
+      dieselKnockVolumePercentage: 600,
+      dieselKnockInterval: 8,
+      dieselKnockStartPoint: 50,
+      knockCylinderMode: 'V8',
+      shiftingVolumePercentage: 80
+    })
+  },
+  'chevy-nova': {
+    label: 'Chevy Nova V8',
+    files: gasolineFiles(
+      'ChevyNovaCoupeV8idle.h',
+      'ChevyNovaCoupeV8rev.h',
+      'DefenderV8Start.h',
+      'ChevyNovaCoupeV8knock.h'
+    ),
+    config: gasolineConfig({
+      acc: 3,
+      dec: 2,
+      maxRpmPercentage: 350,
+      revSwitchPoint: 10,
+      idleEndPoint: 500,
+      idleVolumeProportionPercentage: 90,
+      idleVolumePercentage: 100,
+      revVolumePercentage: 100,
+      startVolumePercentage: 90,
+      dieselKnockVolumePercentage: 150,
+      dieselKnockInterval: 8,
+      dieselKnockStartPoint: 50,
+      knockCylinderMode: 'V8',
+      shiftingVolumePercentage: 80
+    })
+  },
+  'chevy-468': {
+    label: 'Chevy 468 Big Block V8',
+    files: gasolineFiles(
+      'ChevyPickupV8SoundIdle.h',
+      'ChevyPickupV8SoundRev.h',
+      'ChevyPickupV8SoundStart.h',
+      'ChevyPickupV8SoundKnock.h'
+    ),
+    config: gasolineConfig({
+      acc: 3,
+      dec: 1,
+      maxRpmPercentage: 330,
+      revSwitchPoint: 10,
+      idleEndPoint: 500,
+      idleVolumeProportionPercentage: 90,
+      idleVolumePercentage: 90,
+      revVolumePercentage: 100,
+      startVolumePercentage: 100,
+      dieselKnockVolumePercentage: 600,
+      dieselKnockInterval: 16,
+      dieselKnockStartPoint: 10,
+      knockCylinderMode: 'V8_468',
+      shiftingVolumePercentage: 80
+    })
+  },
+  'hemi-392': {
+    label: 'Rubicon HEMI 392 V8',
+    files: gasolineFiles(
+      'JeepWranglerRubicon392V8Idle.h',
+      'JeepWranglerRubicon392V8Rev.h',
+      'JeepWranglerRubicon392V8Start.h',
+      'JeepWranglerRubicon392V8Knock.h',
+      'AirShiftingDummy.h'
+    ),
+    config: gasolineConfig({
+      acc: 4,
+      dec: 2,
+      maxRpmPercentage: 400,
+      revSwitchPoint: 10,
+      idleEndPoint: 500,
+      idleVolumeProportionPercentage: 90,
+      idleVolumePercentage: 100,
+      revVolumePercentage: 120,
+      startVolumePercentage: 110,
+      dieselKnockVolumePercentage: 800,
+      dieselKnockInterval: 8,
+      dieselKnockStartPoint: 400,
+      knockCylinderMode: 'V8',
+      shiftingVolumePercentage: 0
+    })
+  },
+  'trackhawk-v8': {
+    label: 'Trackhawk V8',
+    files: gasolineFiles(
+      'JeepGrandCherokeeTrackhawkIdle.h',
+      'ScaniaV8rev.h',
+      'carCranking.h',
+      'TrackhawkKnock.h',
+      'AirShiftingDummy.h'
+    ),
+    config: gasolineConfig({
+      acc: 4,
+      dec: 2,
+      maxRpmPercentage: 300,
+      revSwitchPoint: 250,
+      idleEndPoint: 500,
+      idleVolumeProportionPercentage: 95,
+      idleVolumePercentage: 100,
+      revVolumePercentage: 100,
+      startVolumePercentage: 110,
+      dieselKnockVolumePercentage: 800,
+      dieselKnockInterval: 8,
+      dieselKnockStartPoint: 10,
+      knockCylinderMode: 'V8',
+      shiftingVolumePercentage: 0
+    })
+  },
+  'laferrari-v12': {
+    label: 'LaFerrari V12',
+    files: gasolineFiles(
+      'LaFerrariIdle.h',
+      'LaFerrariRev.h',
+      'LaFerrariStart.h',
+      'LaFerrariKnock.h',
+      'AirShiftingDummy.h'
+    ),
+    config: gasolineConfig({
+      acc: 5,
+      dec: 3,
+      maxRpmPercentage: 400,
+      revSwitchPoint: 50,
+      idleEndPoint: 300,
+      idleVolumeProportionPercentage: 100,
+      idleVolumePercentage: 100,
+      revVolumePercentage: 120,
+      startVolumePercentage: 110,
+      dieselKnockVolumePercentage: 600,
+      dieselKnockInterval: 12,
+      dieselKnockStartPoint: 10,
+      knockCylinderMode: 'V8',
+      shiftingVolumePercentage: 0
+    })
+  },
+  'jaguar-xjs': {
+    label: 'Jaguar XJS V12',
+    files: gasolineFiles(
+      'JaguarXJSidle2.h',
+      'JaguarXJSrev2.h',
+      'JaguarXJSstart.h',
+      'DieselKnockDummy.h'
+    ),
+    config: gasolineConfig({
+      acc: 3,
+      dec: 2,
+      maxRpmPercentage: 300,
+      revSwitchPoint: 100,
+      idleEndPoint: 300,
+      idleVolumeProportionPercentage: 100,
+      idleVolumePercentage: 100,
+      revVolumePercentage: 110,
+      startVolumePercentage: 100,
+      dieselKnockVolumePercentage: 0,
+      dieselKnockInterval: 12,
+      dieselKnockStartPoint: 10,
+      knockCylinderMode: 'FLAT',
+      shiftingVolumePercentage: 70
+    })
+  },
+  'mgb-v8': {
+    label: 'MGB GT V8',
+    files: gasolineFiles(
+      'MGBGtV8idle.h',
+      'MGBGtV8rev.h',
+      'MGBGtV8start.h',
+      'MGBGtV8knock.h'
+    ),
+    config: gasolineConfig({
+      acc: 3,
+      dec: 2,
+      maxRpmPercentage: 350,
+      revSwitchPoint: 250,
+      idleEndPoint: 500,
+      idleVolumeProportionPercentage: 80,
+      idleVolumePercentage: 100,
+      revVolumePercentage: 110,
+      startVolumePercentage: 100,
+      dieselKnockVolumePercentage: 700,
+      dieselKnockInterval: 8,
+      dieselKnockStartPoint: 10,
+      knockCylinderMode: 'V8',
+      shiftingVolumePercentage: 80
+    })
+  },
+  'vw-beetle': {
+    label: 'VW Fusca Boxer 4T',
+    files: gasolineFiles(
+      'VWBeetleIdle.h',
+      'VWBeetleRev2.h',
+      'VWBeetleStart.h',
+      'VWBeetleKnock.h'
+    ),
+    config: gasolineConfig({
+      acc: 3,
+      dec: 2,
+      maxRpmPercentage: 320,
+      revSwitchPoint: 280,
+      idleEndPoint: 300,
+      idleVolumeProportionPercentage: 90,
+      idleVolumePercentage: 85,
+      revVolumePercentage: 90,
+      startVolumePercentage: 85,
+      dieselKnockVolumePercentage: 100,
+      dieselKnockInterval: 4,
+      dieselKnockStartPoint: 50,
+      knockCylinderMode: 'FLAT',
+      shiftingVolumePercentage: 80
+    })
+  },
+  'fj40-6l': {
+    label: 'Land Cruiser FJ40 6L',
+    files: gasolineFiles(
+      'FJ40idle.h',
+      'FJ40rev2.h',
+      'DefenderV8Start.h',
+      'FJ40knock.h'
+    ),
+    config: gasolineConfig({
+      acc: 3,
+      dec: 1,
+      maxRpmPercentage: 350,
+      revSwitchPoint: 200,
+      idleEndPoint: 400,
+      idleVolumeProportionPercentage: 90,
+      idleVolumePercentage: 100,
+      revVolumePercentage: 100,
+      startVolumePercentage: 90,
+      dieselKnockVolumePercentage: 120,
+      dieselKnockInterval: 6,
+      dieselKnockStartPoint: 250,
+      knockCylinderMode: 'R6',
+      shiftingVolumePercentage: 80
+    })
   }
 };
 

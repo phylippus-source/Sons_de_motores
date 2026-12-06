@@ -242,6 +242,26 @@ body {
   border-radius: 999px;
 }
 
+.preset-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.preset-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.preset-group-label {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
 .preset-bar {
   display: flex;
   flex-wrap: wrap;

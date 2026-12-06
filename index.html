@@ -8,7 +8,7 @@
     rel="icon"
     href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%230b0d14'/><path d='M4 18h5l3-9 5 14 4-9 3 4h4' fill='none' stroke='%2384ff33' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/></svg>"
   />
-  <link rel="stylesheet" href="./styles.css?v=3.0" />
+  <link rel="stylesheet" href="./styles.css?v=3.1" />
 </head>
 <body>
   <div class="app-shell">
@@ -48,19 +48,63 @@
           <span class="chip">signed char[] · HORN_LOOP</span>
         </div>
 
-        <div class="preset-bar" role="group" aria-label="Presets de referência">
-          <button type="button" class="btn btn-preset is-active" data-preset="synthetic">
-            Fallback Sintético
-          </button>
-          <button type="button" class="btn btn-preset" data-preset="scania-v8">
-            Scania V8 (1000 HP)
-          </button>
-          <button type="button" class="btn btn-preset" data-preset="cat-3408">
-            CAT 3408 V8
-          </button>
-          <button type="button" class="btn btn-preset" data-preset="detroit-8v71">
-            Detroit 8V71 (Kenworth)
-          </button>
+        <div class="preset-groups">
+          <div class="preset-group">
+            <span class="preset-group-label">Diesel Pesado (Caminhões)</span>
+            <div class="preset-bar" role="group" aria-label="Presets Diesel Pesado">
+              <button type="button" class="btn btn-preset is-active" data-preset="synthetic">
+                Fallback Sintético
+              </button>
+              <button type="button" class="btn btn-preset" data-preset="scania-v8">
+                Scania V8 (1000 HP)
+              </button>
+              <button type="button" class="btn btn-preset" data-preset="cat-3408">
+                CAT 3408 V8
+              </button>
+              <button type="button" class="btn btn-preset" data-preset="detroit-8v71">
+                Detroit 8V71 (Kenworth)
+              </button>
+            </div>
+          </div>
+
+          <div class="preset-group">
+            <span class="preset-group-label">Gasolina 4T — Pista, Muscle, Esportivos &amp; Passeio</span>
+            <div class="preset-bar" role="group" aria-label="Presets Gasolina 4T">
+              <button type="button" class="btn btn-preset" data-preset="chevy-ls3">
+                Chevy LS3 6.2 V8 (NASCAR)
+              </button>
+              <button type="button" class="btn btn-preset" data-preset="mustang-65">
+                Mustang 1965 V8
+              </button>
+              <button type="button" class="btn btn-preset" data-preset="chevy-nova">
+                Chevy Nova V8
+              </button>
+              <button type="button" class="btn btn-preset" data-preset="chevy-468">
+                Chevy 468 Big Block V8
+              </button>
+              <button type="button" class="btn btn-preset" data-preset="hemi-392">
+                Rubicon HEMI 392 V8
+              </button>
+              <button type="button" class="btn btn-preset" data-preset="trackhawk-v8">
+                Trackhawk V8
+              </button>
+              <button type="button" class="btn btn-preset" data-preset="laferrari-v12">
+                LaFerrari V12
+              </button>
+              <button type="button" class="btn btn-preset" data-preset="jaguar-xjs">
+                Jaguar XJS V12
+              </button>
+              <button type="button" class="btn btn-preset" data-preset="mgb-v8">
+                MGB GT V8
+              </button>
+              <button type="button" class="btn btn-preset" data-preset="vw-beetle">
+                VW Fusca Boxer 4T
+              </button>
+              <button type="button" class="btn btn-preset" data-preset="fj40-6l">
+                Land Cruiser FJ40 6L
+              </button>
+            </div>
+          </div>
         </div>
         <p id="preset-feedback" class="feedback-line" aria-live="polite"></p>
 
@@ -307,7 +351,7 @@
               <label for="slider-max-rpm">MAX_RPM_PERCENTAGE</label>
               <span id="val-max-rpm" class="mono-value">290%</span>
             </div>
-            <input id="slider-max-rpm" type="range" min="150" max="400" step="5" value="290" />
+            <input id="slider-max-rpm" type="range" min="150" max="450" step="5" value="290" />
           </div>
 
           <div class="control-row">
@@ -437,7 +481,7 @@
                   <label for="slider-knock-vol">Knock Vol %</label>
                   <span id="val-knock-vol" class="mono-value">400%</span>
                 </div>
-                <input id="slider-knock-vol" type="range" min="0" max="700" step="10" value="400" />
+                <input id="slider-knock-vol" type="range" min="0" max="800" step="10" value="400" />
               </div>
 
               <div class="control-row">
@@ -461,7 +505,7 @@
                   <label for="slider-knock-start">Knock Start Pt</label>
                   <span id="val-knock-start" class="mono-value">10</span>
                 </div>
-                <input id="slider-knock-start" type="range" min="0" max="300" step="5" value="10" />
+                <input id="slider-knock-start" type="range" min="0" max="450" step="5" value="10" />
               </div>
             </div>
           </div>
@@ -608,6 +652,6 @@
     </main>
   </div>
 
-  <script type="module" src="./src/ui.js?v=3.0"></script>
+  <script type="module" src="./src/ui.js?v=3.1"></script>
 </body>
 </html>

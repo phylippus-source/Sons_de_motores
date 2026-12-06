@@ -22,6 +22,15 @@ A browser-based **Clean-Room** diesel engine sound workbench built with **HTML, 
 
 ---
 
+### What's New in v1.5.0
+
+- **15 Total Presets (11 New 4-Stroke Gasoline Profiles):** Added grouped presets for NASCAR/track V8 (`Chevy LS3 6.2 V8 (NASCAR)`), classic & modern American V8s (`Mustang 1965 V8`, `Chevy Nova V8`, `Chevy 468 Big Block V8`, `Rubicon HEMI 392 V8`, `Trackhawk V8`), high-rev sports cars (`LaFerrari V12`, `Jaguar XJS V12`, `MGB GT V8`), and street 4/6-cylinder 4-stroke engines (`VW Fusca Boxer 4T`, `Land Cruiser FJ40 6L`).
+- **Grouped Preset Bar & Expanded Tuning Ranges:** Separated UI buttons into **Diesel Pesado** and **Gasolina 4T** groups and aligned slider limits with `src/physics.js` (`MAX_RPM_PERCENTAGE` up to `450%`, `Knock Vol %` up to `800%`, `Knock Start Pt` up to `450`).
+- **Windows One-Click Launcher (`abrir_simulador.bat`):** Launches `serve.py 8000` (if not already listening) and opens `http://127.0.0.1:8000` in a new browser tab.
+- **Phase 4 ESP32 + L298N Hardware Plan (`PLANO_FASE4_ESP32_HARDWARE.md`):** Electrical isolation (`2S 18650` + BMS + dedicated 5V buck), DAC `GPIO25` → `PAM8403` RC conditioning, dual-core architecture, TT 6V DC motor inertia/coast-shift control via `L298N`, and `ESP-NOW`/`Bluetooth` failsafe design.
+
+---
+
 ### Overview & Clean-Room Rules
 
 To keep the JavaScript prototype directly translatable to embedded C++, the codebase enforces strict Clean-Room and Clean Architecture constraints:
@@ -78,7 +87,7 @@ To keep the JavaScript prototype directly translatable to embedded C++, the code
 - **Output Quantization (`8-bit` vs. `16-bit`):** Simulates internal ESP32 **8-bit DAC** (128 levels) vs. **16-bit I2S MAX98357A** (32768 levels) and reports block quantization error RMS (`quantErrorRms`).
 
 #### 4. Workbench UI, Presets & Real-Time Oscilloscope (`index.html`, `src/ui.js`)
-- **Channel Loaders & Presets:** 10 drag-and-drop / file-picker slots plus 4 presets (`Fallback Sintético`, `Scania V8 (1000 HP)`, `CAT 3408 V8`, `Detroit 8V71 (Kenworth)`). *(Note: The 3 real `.h` presets fetch headers from `./referencia/Rc_Engine_Sound_ESP32/src/vehicles/sounds/`, which is gitignored; without that local reference folder, the bench runs via the built-in 10-channel synthetic pack or user-dropped `.h` files.)*
+- **Channel Loaders & 15 Grouped Presets:** 10 drag-and-drop / file-picker slots plus 15 one-click presets split into **Heavy Diesel** (`Fallback Sintético`, `Scania V8 (1000 HP)`, `CAT 3408 V8`, `Detroit 8V71 (Kenworth)`) and **4-Stroke Gasoline** (`Chevy LS3 6.2 V8 (NASCAR)`, `Mustang 1965 V8`, `Chevy Nova V8`, `Chevy 468 Big Block V8`, `Rubicon HEMI 392 V8`, `Trackhawk V8`, `LaFerrari V12`, `Jaguar XJS V12`, `MGB GT V8`, `VW Fusca Boxer 4T`, `Land Cruiser FJ40 6L`), with `MAX_RPM_PERCENTAGE` up to `450%`, `Knock Vol` up to `800%`, and `Knock Start Pt` up to `450`. *(Note: The 14 real `.h` presets fetch headers from `./referencia/Rc_Engine_Sound_ESP32/src/vehicles/sounds/`, which is gitignored; without that local reference folder, the bench runs via the built-in 10-channel synthetic pack or user-dropped `.h` files.)*
 - **Live Telemetry & Active Channel Pills:** Displays internal/target/equivalent RPM, DDS pitch multiplier, engine load, current gear & speed (`km/h`), LPF cutoff, DAC/I2S bit depth, pre/post peak `%`, clipped sample count, and `Idle ↔ Rev` crossfade bar.
 - **Oscilloscope + Transfer Curve (`<canvas>`):** Rising zero-crossing synchronized waveform (256 visible samples, Hold toggle, color-coded for normal / hard-clip / soft-limit) alongside a live `In × Out` transfer curve comparing `HARD` vs. `SOFT` clipping with the real-time operating dot.
 - **Keyboard Shortcuts:** `W`/`↑` (throttle up), `S`/`↓` (throttle down), `0` (idle), `E` (start/stop engine), `Space` (horn), `F` (air brake), `G` (wastegate), `P` (parking brake), `J` (manual Jake Brake), `A`/`D` (shift down/up), `1`–`6` (direct gear), `N` (neutral / direct mode).
@@ -89,12 +98,14 @@ To keep the JavaScript prototype directly translatable to embedded C++, the code
 
 ```text
 Sons_de_motores/
-├── index.html                  # Workbench UI layout (4 panels + telemetry + canvas)
-├── styles.css                  # Dark instrumentation theme & responsive grid
-├── package.json                # Project metadata & npm scripts (test, serve)
-├── serve.py                    # Local no-cache HTTP server (AudioWorklet + ESM)
-├── diretrizes_simulador.md     # Clean-Room architectural & engineering guidelines
-├── .gitignore                  # Ignores local referencia/ clone and OS/editor files
+├── index.html                    # Workbench UI layout (4 panels + grouped presets + canvas)
+├── styles.css                    # Dark instrumentation theme & responsive grid
+├── package.json                  # Project metadata (v1.5.0) & npm scripts (test, serve)
+├── serve.py                      # Local no-cache HTTP server (AudioWorklet + ESM)
+├── abrir_simulador.bat           # Windows 1-click launcher (starts serve.py + opens tab)
+├── diretrizes_simulador.md       # Clean-Room architectural & engineering guidelines
+├── PLANO_FASE4_ESP32_HARDWARE.md # Phase 4 ESP32 + PAM8403 + L298N + 2S 18650 hardware plan
+├── .gitignore                    # Ignores local referencia/ clone and OS/editor files
 ├── src/
 │   ├── h_parser.js             # .h sound header parser & 10-channel synthetic generators
 │   ├── physics.js              # Engine state machine, curves, 6-speed OD gearbox & events
@@ -113,7 +124,9 @@ Sons_de_motores/
 ### Running Locally & Tests
 
 #### Run the Workbench
-Browsers require HTTP/HTTPS (not `file://`) to load `AudioWorklet` and ES Modules. Use the included no-cache Python server:
+Browsers require HTTP/HTTPS (not `file://`) to load `AudioWorklet` and ES Modules.
+
+On **Windows**, double-click [`abrir_simulador.bat`](abrir_simulador.bat) (it starts `serve.py` if port `8000` is idle and opens `http://127.0.0.1:8000` in a new browser tab), or start manually with Python:
 
 ```powershell
 python serve.py 8000
@@ -121,7 +134,11 @@ python serve.py 8000
 npm run serve
 ```
 
-Then open `http://127.0.0.1:8000` in your browser.
+Then open `http://127.0.0.1:8000` in your browser. To enable the 14 real `.h` vehicle presets locally, clone the gitignored reference sound library once:
+
+```powershell
+git clone --depth 1 https://github.com/TheDIYGuy999/Rc_Engine_Sound_ESP32.git referencia/Rc_Engine_Sound_ESP32
+```
 
 #### Run Tests
 Requires **Node.js** (built-in `node:test` runner, zero external npm dependencies):
@@ -167,6 +184,15 @@ Bancada de simulação **Clean-Room** de som de motor a diesel no navegador (**H
 - [Execução Local e Testes](#execução-local-e-testes)
 - [Roadmap](#roadmap-pt)
 - [Créditos e Finalidade](#créditos-e-finalidade)
+
+---
+
+### Novidades da Versão 1.5.0
+
+- **15 Presets Totais (11 Novos Motores 4T a Gasolina):** Adicionados perfis prontos para V8 de pista/NASCAR (`Chevy LS3 6.2 V8 (NASCAR)`), Muscle V8 americanos (`Mustang 1965 V8`, `Chevy Nova V8`, `Chevy 468 Big Block V8`, `Rubicon HEMI 392 V8`, `Trackhawk V8`), esportivos de giro alto (`LaFerrari V12`, `Jaguar XJS V12`, `MGB GT V8`) e passeio 4/6 cilindros (`VW Fusca Boxer 4T`, `Land Cruiser FJ40 6L`).
+- **UI Agrupada e Sliders Expandidos:** Barra separada em **Diesel Pesado (Caminhões)** e **Gasolina 4T — Pista, Muscle, Esportivos & Passeio**, alinhando os limites da interface com `src/physics.js` (`MAX_RPM_PERCENTAGE` até `450%`, `Knock Vol %` até `800%`, `Knock Start Pt` até `450`).
+- **Inicializador Windows (`abrir_simulador.bat`):** Sobe o `serve.py 8000` (se ainda não estiver ativo) e abre `http://127.0.0.1:8000` em uma nova aba do navegador.
+- **Plano Técnico da Fase 4 (`PLANO_FASE4_ESP32_HARDWARE.md`):** Arquitetura dual-core no `ESP32` (`Arduino IDE`) com `PAM8403` no DAC `GPIO25`, ponte H `L298N` + motor DC TT 6V (inércia + *coast* na troca de marcha + compensação de *stiction*), alimentado por `2S 18650` + BMS + buck `5 V` dedicado e controle `ESP-NOW`/`Bluetooth`.
 
 ---
 
@@ -226,7 +252,7 @@ Para garantir tradução direta do protótipo JavaScript para C++ embarcado, o p
 - **Quantização de Saída (`8-bit` vs. `16-bit`):** Alterna entre simulação de **DAC interno de 8 bits do ESP32** (128 níveis) e **I2S de 16 bits MAX98357A** (32768 níveis), calculando o erro RMS de quantização (`quantErrorRms`).
 
 #### 4. Bancada UI, Presets e Osciloscópio (`index.html`, `src/ui.js`)
-- **Carregadores e Presets:** 10 *dropzones* (*drag-and-drop* ou seletor de arquivo) e 4 presets (`Fallback Sintético`, `Scania V8 (1000 HP)`, `CAT 3408 V8`, `Detroit 8V71 (Kenworth)`). *(Obs.: os 3 presets reais buscam headers em `./referencia/Rc_Engine_Sound_ESP32/src/vehicles/sounds/`, diretório ignorado pelo `.gitignore`; sem essa pasta local, a bancada opera integralmente com o pacote sintético de 10 canais ou com arquivos `.h` carregados pelo usuário.)*
+- **Carregadores e 15 Presets Agrupados:** 10 *dropzones* (*drag-and-drop* ou seletor de arquivo) e 15 presets de um clique divididos em **Diesel Pesado** (`Fallback Sintético`, `Scania V8 (1000 HP)`, `CAT 3408 V8`, `Detroit 8V71 (Kenworth)`) e **Gasolina 4T** (`Chevy LS3 6.2 V8 (NASCAR)`, `Mustang 1965 V8`, `Chevy Nova V8`, `Chevy 468 Big Block V8`, `Rubicon HEMI 392 V8`, `Trackhawk V8`, `LaFerrari V12`, `Jaguar XJS V12`, `MGB GT V8`, `VW Fusca Boxer 4T`, `Land Cruiser FJ40 6L`), com sliders expandidos (`MAX_RPM_PERCENTAGE` até `450%`, `Knock Vol` até `800%`, `Knock Start Pt` até `450`). *(Obs.: os 14 presets reais buscam headers em `./referencia/Rc_Engine_Sound_ESP32/src/vehicles/sounds/`, diretório ignorado pelo `.gitignore`; sem essa pasta local, a bancada opera integralmente com o pacote sintético de 10 canais ou com arquivos `.h` carregados pelo usuário.)*
 - **Telemetria e Indicadores:** Exibe RPM interno/alvo/equivalente, multiplicador *Pitch DDS*, carga do motor, marcha e velocidade (`km/h`), corte do LPF, resolução DAC/I2S, pico pré/pós-clipping (`%`), contagem de amostras `> 1.0`, barra de *crossfade* `Idle ↔ Rev` e pílulas dos 10 canais ativos.
 - **Osciloscópio e Curva de Transferência (`<canvas>`):** Traço sincronizado por cruzamento de zero ascendente (*rising zero-crossing*, 256 amostras visíveis, botão *Hold* e código de cores para normal / *hard clip* / *soft limit*) ao lado do gráfico em tempo real da curva `In × Out` (`HARD` vs. `SOFT`) com ponto de operação ao vivo.
 - **Atalhos de Teclado:** `W`/`↑` (acelerar), `S`/`↓` (reduzir), `0` (marcha lenta), `E` (partida/desligar), `Espaço` (buzina), `F` (freio a ar), `G` (wastegate), `P` (freio de estacionamento), `J` (Jake Brake manual), `A`/`D` (reduzir/subir marcha), `1`–`6` (marcha direta), `N` (neutro / modo direto).
@@ -237,12 +263,14 @@ Para garantir tradução direta do protótipo JavaScript para C++ embarcado, o p
 
 ```text
 Sons_de_motores/
-├── index.html                  # Interface da bancada (4 painéis + telemetria + canvas)
-├── styles.css                  # Tema escuro de instrumentação e layout responsivo
-├── package.json                # Metadados e scripts npm (test, serve)
-├── serve.py                    # Servidor HTTP local sem cache (AudioWorklet + ESM)
-├── diretrizes_simulador.md     # Diretrizes Clean-Room e arquitetura do simulador
-├── .gitignore                  # Ignora clone local referencia/ e arquivos temporários
+├── index.html                    # Interface da bancada (4 painéis + presets agrupados + canvas)
+├── styles.css                    # Tema escuro de instrumentação e layout responsivo
+├── package.json                  # Metadados (v1.5.0) e scripts npm (test, serve)
+├── serve.py                      # Servidor HTTP local sem cache (AudioWorklet + ESM)
+├── abrir_simulador.bat           # Inicializador Windows 1 clique (serve.py + abre aba)
+├── diretrizes_simulador.md       # Diretrizes Clean-Room e arquitetura do simulador
+├── PLANO_FASE4_ESP32_HARDWARE.md # Plano técnico Fase 4 (ESP32 + PAM8403 + L298N + 2S 18650)
+├── .gitignore                    # Ignora clone local referencia/ e arquivos temporários
 ├── src/
 │   ├── h_parser.js             # Parser de headers .h e geradores sintéticos (10 canais)
 │   ├── physics.js              # Máquina de estados, curvas, câmbio 6M OD e eventos
@@ -261,7 +289,9 @@ Sons_de_motores/
 ### Execução Local e Testes
 
 #### Subir a Bancada
-Navegadores exigem servidor HTTP (não `file://`) para liberar `AudioWorklet` e ES Modules. Use o servidor Python sem cache incluído no repositório:
+Navegadores exigem servidor HTTP (não `file://`) para liberar `AudioWorklet` e ES Modules.
+
+No **Windows**, dê dois cliques em [`abrir_simulador.bat`](abrir_simulador.bat) (inicia `serve.py` na porta `8000` se necessário e abre `http://127.0.0.1:8000` em uma nova aba), ou rode manualmente:
 
 ```powershell
 python serve.py 8000
@@ -269,7 +299,11 @@ python serve.py 8000
 npm run serve
 ```
 
-Acesse `http://127.0.0.1:8000` no navegador.
+Acesse `http://127.0.0.1:8000` no navegador. Para habilitar os 14 presets reais com `.h` localmente, clone uma vez o repositório de referência ignorado pelo Git:
+
+```powershell
+git clone --depth 1 https://github.com/TheDIYGuy999/Rc_Engine_Sound_ESP32.git referencia/Rc_Engine_Sound_ESP32
+```
 
 #### Executar os Testes
 Requer **Node.js** (utiliza o runner nativo `node:test`, sem dependências externas no `npm`):
